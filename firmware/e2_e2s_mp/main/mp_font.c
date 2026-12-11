@@ -472,6 +472,62 @@ int mp_utf8_width_px(const char *utf8, uint8_t px)
     return w;
 }
 
+/* 内置 10x9 高清键帽与 UI 符号点阵（GB2312 未收录 ◀ ▶ ▭ ♪ 等符号，统一直接绘制）。 */
+static int draw_builtin_symbol_px(uint8_t *fb, uint32_t cp, uint8_t px,
+                                  int x, int y_top, int black)
+{
+    static const uint16_t k_sym_left[9] = {
+        0x010, 0x030, 0x070, 0x0F0, 0x1F0, 0x0F0, 0x070, 0x030, 0x010
+    };
+    static const uint16_t k_sym_right[9] = {
+        0x100, 0x180, 0x1C0, 0x1E0, 0x1F0, 0x1E0, 0x1C0, 0x180, 0x100
+    };
+    static const uint16_t k_sym_capsule[9] = {
+        0x000, 0x000, 0x1FE, 0x201, 0x201, 0x201, 0x1FE, 0x000, 0x000
+    };
+    static const uint16_t k_sym_circle[9] = {
+        0x070, 0x18C, 0x104, 0x202, 0x202, 0x202, 0x104, 0x18C, 0x070
+    };
+    static const uint16_t k_sym_cross[9] = {
+        0x000, 0x104, 0x18C, 0x0D8, 0x070, 0x0D8, 0x18C, 0x104, 0x000
+    };
+    static const uint16_t k_sym_dot[9] = {
+        0x000, 0x070, 0x0F8, 0x1FC, 0x1FC, 0x1FC, 0x0F8, 0x070, 0x000
+    };
+    static const uint16_t k_sym_star[9] = {
+        0x040, 0x040, 0x0E0, 0x3FE, 0x1FC, 0x0F8, 0x1DC, 0x306, 0x000
+    };
+    static const uint16_t k_sym_note[9] = {
+        0x01E, 0x012, 0x012, 0x012, 0x012, 0x072, 0x0F6, 0x0F7, 0x063
+    };
+    static const uint16_t k_sym_arrow_r[9] = {
+        0x000, 0x010, 0x018, 0x3FC, 0x3FE, 0x3FC, 0x018, 0x010, 0x000
+    };
+    const uint16_t *rows = NULL;
+    switch (cp) {
+    case 0x25C0u: rows = k_sym_left; break;     /* ◀ */
+    case 0x25B6u: rows = k_sym_right; break;    /* ▶ */
+    case 0x25ADu: rows = k_sym_capsule; break;  /* ▭ */
+    case 0x25CBu: rows = k_sym_circle; break;   /* ○ */
+    case 0x00D7u: rows = k_sym_cross; break;    /* × */
+    case 0x25CFu: rows = k_sym_dot; break;      /* ● */
+    case 0x2605u: rows = k_sym_star; break;     /* ★ */
+    case 0x266Au: rows = k_sym_note; break;     /* ♪ */
+    case 0x2192u: rows = k_sym_arrow_r; break;  /* → */
+    default: return 0;
+    }
+    int yo = (px > 9u) ? ((int)px - 9) / 2 : 0;
+    for (int r = 0; r < 9; r++) {
+        uint16_t bits = rows[r];
+        for (int c = 0; c < 10; c++) {
+            if (bits & (uint16_t)(0x200u >> c)) {
+                gfx_px(fb, x + c, y_top + yo + r, black);
+            }
+        }
+    }
+    return 1;
+}
+
 int mp_utf8_draw_px(uint8_t *fb, int x, int y_top, const char *utf8,
                     uint8_t px, int max_w, int black)
 {
@@ -487,7 +543,7 @@ int mp_utf8_draw_px(uint8_t *fb, int x, int y_top, const char *utf8,
         if (cx + adv > limit) break;
         if (cp < 0x80u) {
             draw_fixed_ascii_px(fb, (uint8_t)cp, px, cx, y_top, black, 0);
-        } else {
+        } else if (!draw_builtin_symbol_px(fb, cp, px, cx, y_top, black)) {
             uint8_t hi = 0, lo = 0;
             if (text_utf8_to_gb2312(cp, &hi, &lo)) {
                 draw_hz_px(fb, px, hi, lo, cx, y_top, black, 0);
