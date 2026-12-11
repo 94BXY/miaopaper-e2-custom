@@ -664,10 +664,10 @@ static int chr_main_access(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     uint8_t op = pkt[0];
-    /* 路由：放行 0x10..0x44 原版 Miaopaper 协议、0x50..0x54 原地自更新以及 0x60..0x62 安全只读探测。 */
+    /* 路由：放行 0x10..0x44 原版 Miaopaper 协议、0x50..0x54 原地自更新以及 0x60..0x64 安全只读探测。 */
     bool op_ok = (op >= MP_BLE_OP_MIN && op <= MP_BLE_OP_MAX) ||
                  (op >= MP_OP_OTA_INFO && op <= MP_OP_OTA_ABORT) ||
-                 (op >= 0x60u && op <= 0x62u);
+                 (op >= 0x60u && op <= 0x64u);
     if (!op_ok) {
         return 0;
     }

@@ -60,6 +60,7 @@ final class ReaderTransfer {
     private static final int OP_PROBE_STOCK_INFO = 0x60;
     private static final int OP_PROBE_STOCK_READ = 0x61;
     private static final int OP_PROBE_BK_DIR = 0x62;
+    private static final int OP_PROBE_STOCK_BURST = 0x63;
     private static final int OP_SET_TIME = 0xDD;
 
     private static final int ST_OK = 0x00;
@@ -300,39 +301,56 @@ final class ReaderTransfer {
                 }
                 int total = (int) size;
                 bin = new byte[total];
-                int chunk = Math.max(64, Math.min(200, s.mtu - 5));
+                int burstSize = 8192;
                 int off = 0;
-                long lastUi = 0L;
+                long startMs = SystemClock.elapsedRealtime();
                 while (off < total) {
                     if (Thread.currentThread().isInterrupted()) {
                         throw new InterruptedIOException("已取消");
                     }
-                    int take = Math.min(chunk, total - off);
+                    int want = Math.min(burstSize, total - off);
                     byte[] pkt = new byte[]{
-                            (byte) OP_PROBE_STOCK_READ,
+                            (byte) OP_PROBE_STOCK_BURST,
                             (byte) ((off >>> 24) & 0xFF),
                             (byte) ((off >>> 16) & 0xFF),
                             (byte) ((off >>> 8) & 0xFF),
                             (byte) (off & 0xFF),
-                            (byte) take
+                            (byte) ((want >>> 8) & 0xFF),
+                            (byte) (want & 0xFF)
                     };
                     s.clearNotifications();
                     s.writeMain(pkt, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
-                    byte[] dAck = s.awaitNotify(OP_PROBE_STOCK_READ, 5_000);
-                    if (dAck == null || dAck.length < 2 + take || (dAck[1] & 0xFF) != ST_OK) {
-                        throw new IOException("读取原厂分片失败 off=" + off);
+                    int got = 0;
+                    while (true) {
+                        byte[] ntf = s.awaitNotify(OP_PROBE_STOCK_BURST, 8_000);
+                        if (ntf == null || ntf.length < 2) {
+                            throw new IOException("高速读取超时 off=" + (off + got));
+                        }
+                        if (ntf.length == 2 && (ntf[1] & 0xFF) != ST_OK) {
+                            throw new IOException("设备拒绝突发读取 st=0x" + Integer.toHexString(ntf[1] & 0xFF));
+                        }
+                        int rel = ((ntf[1] & 0xFF) << 8) | (ntf[2] & 0xFF);
+                        if (rel == 0xFFFF) {
+                            break;
+                        }
+                        int dlen = ntf.length - 3;
+                        if (rel + dlen <= want && off + rel + dlen <= total) {
+                            System.arraycopy(ntf, 3, bin, off + rel, dlen);
+                            got += dlen;
+                        }
                     }
-                    System.arraycopy(dAck, 2, bin, off, take);
-                    off += take;
-                    long now = SystemClock.elapsedRealtime();
-                    if (now - lastUi >= 200L || off == total) {
-                        lastUi = now;
-                        listener.onStage(
-                                "只读导出原厂固件…",
-                                (off / 1024) + " / " + (total / 1024) + " KB",
-                                (float) off / total
-                        );
+                    if (got != want) {
+                        AppLog.w(TAG, "burst 缺包 off=" + off + " got=" + got + "/" + want + " 重试本段");
+                        continue;
                     }
+                    off += want;
+                    float secs = Math.max(0.1f, (SystemClock.elapsedRealtime() - startMs) / 1000f);
+                    float kbps = (off / 1024f) / secs;
+                    listener.onStage(
+                            "高速导出原厂固件…",
+                            String.format(Locale.US, "%d / %d KB (%.1f KB/s)", off / 1024, total / 1024, kbps),
+                            (float) off / total
+                    );
                 }
             }
             return new StockProbeResult(bkList, proj, addr, size, bin);

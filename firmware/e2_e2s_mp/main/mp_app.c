@@ -4806,7 +4806,8 @@ void mp_app_ble_req(const mp_ble_req_t *req)
         break;
     case 0x60:
     case 0x61:
-    case 0x62: {
+    case 0x62:
+    case 0x63: {
         uint8_t resp[220];
         uint16_t rlen = 0;
         if (mp_custom_ble_probe(op, req->data, req->len, resp, sizeof(resp), &rlen) == 0 && rlen > 0) {

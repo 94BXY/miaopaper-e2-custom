@@ -19,6 +19,9 @@
 #include "esp_app_desc.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "mp_ble.h"
 #endif
 
 #include "gfx.h"
@@ -1129,6 +1132,45 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         resp[0] = op;
         resp[1] = 0x00;
         *resp_len = (uint16_t)(2u + rlen);
+        return 0;
+    }
+    if (op == 0x63u) {
+        /* 高速突发只读原厂分区：[off u32 BE][burst_len u16 BE (<= 8192)]
+         * 返回多包 [0x63][rel_off u16 BE][data <= 200B]，最后发 [0x63][0xFF][0xFF] 表示本段结束 */
+        if (len < 6u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+        uint32_t off = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+                       ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+        uint16_t blen = (uint16_t)(((uint16_t)data[4] << 8) | (uint16_t)data[5]);
+        if (blen > 8192u) blen = 8192u;
+        const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+        if (!other || off >= other->size || blen == 0u || (uint32_t)blen > other->size - off) {
+            resp[0] = op; resp[1] = 0xFD; *resp_len = 2;
+            return 0;
+        }
+        mp_ble_set_upload_active(1);
+        uint16_t sent = 0;
+        uint8_t pkt[204];
+        while (sent < blen) {
+            uint16_t take = (uint16_t)(blen - sent);
+            if (take > 200u) take = 200u;
+            if (esp_partition_read(other, off + sent, pkt + 3, take) != ESP_OK) {
+                resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+                return 0;
+            }
+            pkt[0] = 0x63u;
+            pkt[1] = (uint8_t)(sent >> 8);
+            pkt[2] = (uint8_t)(sent & 0xFFu);
+            if (mp_ble_notify(pkt, (uint16_t)(3u + take)) != 0) {
+                vTaskDelay(pdMS_TO_TICKS(15));
+                (void)mp_ble_notify(pkt, (uint16_t)(3u + take));
+            }
+            sent = (uint16_t)(sent + take);
+            vTaskDelay(pdMS_TO_TICKS(6));
+        }
+        resp[0] = 0x63u;
+        resp[1] = 0xFFu;
+        resp[2] = 0xFFu;
+        *resp_len = 3;
         return 0;
     }
 #endif
