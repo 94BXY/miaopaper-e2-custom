@@ -1,0 +1,10 @@
+output/
+tools/fonts/
+firmware/e2_e2s_mp/build/
+firmware/e2_e2s_mp/sdkconfig
+firmware/e2_e2s_mp/components/text/assets/hz8_gb2312.bin
+firmware/e2_e2s_mp/components/text/assets/hz20_gb2312.bin
+firmware/e2_e2s_mp/components/text/assets/hz24_gb2312.bin
+__pycache__/
+*.pyc
+.DS_Store

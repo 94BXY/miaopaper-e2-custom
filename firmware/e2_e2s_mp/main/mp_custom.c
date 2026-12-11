@@ -1,0 +1,1161 @@
+/* mp_custom.c — 定制四合一核心模块（纯 C11，零动态堆分配）。
+ *
+ * 包含：
+ *   1. 四卡片主桌面【单词】【小说】【音乐】【设置】
+ *   2. 复刻原版手感【单词】模块（看英想中 / 看中想英强反白区分 + 双语例句翻页 + 改判 + 生词本）
+ *   3. 纯静态零动图省电【音乐】模块（预留 ES8311/I2S 驱动接口）
+ *   4. 固定 3 槽锁屏壁纸（支持 SD 上传 lock/lock1/lock2.bin，空槽自动显示精美内置点阵壁纸）
+ *   5. 5 款高颜值 1-bit 锁屏时钟表盘（极简大字 / 壁纸悬浮卡 / 复古电子表 / 国风书斋历 / 极客仪表盘）
+ *   6. 安全只读探测原厂 OTA 槽与 /sdcard/bk 目录（BLE 0x60..0x62，绝不写入任何字节）
+ */
+#include "mp_custom.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef ESP_PLATFORM
+#include "esp_app_desc.h"
+#include "esp_ota_ops.h"
+#include "esp_partition.h"
+#endif
+
+#include "gfx.h"
+#include "mp_font.h"
+#include "mp_store.h"
+
+mp_custom_state_t mp_custom;
+
+/* ================================================================== *
+ * 1. 内置词书与示例曲目数据（驻留 Flash DROM，零 RAM 占用）
+ * ================================================================== */
+typedef struct {
+    const char *word;
+    const char *phon;
+    const char *mean;
+    const char *ex1_en;
+    const char *ex1_cn;
+    const char *ex2_en;
+    const char *ex2_cn;
+} mp_vocab_word_t;
+
+typedef struct {
+    const char *name;
+    uint8_t start;
+    uint8_t count;
+} mp_vocab_book_t;
+
+static const mp_vocab_word_t k_vocab_words[] = {
+    /* 四级高频核心 (0..7) */
+    { "abandon", "/a'baendan/", "v. 放弃；抛弃；遗弃",
+      "Never abandon your dream easily.", "永远不要轻易放弃你的梦想。",
+      "They had to abandon the old car in snow.", "他们不得不把旧车弃置在雪地里。" },
+    { "abstract", "/'aebstraekt/", "adj. 抽象的 n. 摘要",
+      "Truth is not merely an abstract concept.", "真理不仅仅是一个抽象的概念。",
+      "Please write a brief abstract of your paper.", "请为你的论文写一份简短摘要。" },
+    { "accurate", "/'aekjurat/", "adj. 准确的；精确的",
+      "Please give me an accurate weather report.", "请给我一份准确的天气预报。",
+      "His memory of the event was quite accurate.", "他对那件事的记忆非常准确。" },
+    { "benefit", "/'benifit/", "n. 益处 v. 受益于",
+      "Reading daily will benefit your mind.", "每天阅读会让你的思维受益匪浅。",
+      "What are the main benefits of e-ink?", "墨水屏的主要好处是什么？" },
+    { "capture", "/'kaeptsha/", "v. 捕获；吸引；拍摄",
+      "The photo captured a warm quiet smile.", "这张照片定格了温暖而安静的笑容。",
+      "The story captured every reader's heart.", "这个故事俘获了每位读者的心。" },
+    { "decline", "/di'klain/", "v. 下降；婉拒 n. 衰退",
+      "He politely declined the dinner offer.", "他礼貌地婉拒了晚宴邀请。",
+      "Power drain declined without Wi-Fi.", "关闭无线网络后耗电量下降了。" },
+    { "enhance", "/in'ha:ns/", "v. 提高；增强；改善",
+      "Good sleep enhances focus and memory.", "良好睡眠能增强专注力和记忆力。",
+      "Pixel fonts enhance small screen clarity.", "点阵字体提升了小屏幕的清晰度。" },
+    { "persist", "/pa'sist/", "v. 坚持；持续存在",
+      "Persist in your study and you will win.", "坚持学习，你终将取得成功。",
+      "If the issue persists, restart the device.", "如果问题持续存在，请重启设备。" },
+    /* 考研核心词汇 (8..13) */
+    { "ambiguous", "/aem'bigjuas/", "adj. 模棱两可的；含糊的",
+      "His reply to the question was ambiguous.", "他对这个问题的回答相当含糊。",
+      "Avoid ambiguous wording in contracts.", "在合同中要避免模棱两可的措辞。" },
+    { "coherent", "/kau'hiarant/", "adj. 连贯的；条理清晰的",
+      "She presented a clear coherent argument.", "她提出了清晰且有条理的论点。",
+      "Keep your essay coherent from start to end.", "让你的文章从头到尾保持连贯。" },
+    { "diligent", "/'dilidzant/", "adj. 勤奋的；用功的",
+      "A diligent learner makes steady progress.", "勤奋的学习者每天都在稳步进步。",
+      "Her diligent research solved the tricky bug.", "她勤勉的研究解决了棘手的问题。" },
+    { "empirical", "/im'pirikal/", "adj. 经验的；实证的",
+      "We need solid empirical evidence here.", "我们需要扎实的实证依据来证明。",
+      "The theory passed empirical observation.", "这一理论经受了实证观察的检验。" },
+    { "resilient", "/ri'ziliant/", "adj. 有韧性的；能恢复的",
+      "Stay calm and resilient under pressure.", "在巨大压力下保持冷静与韧性。",
+      "Local ecosystems proved very resilient.", "当地生态系统展现出惊人的恢复力。" },
+    { "scrutiny", "/'skru:tani/", "n. 仔细审查；细看",
+      "The new policy came under close scrutiny.", "这项新政策受到了严密审视。",
+      "His data stood up well to expert scrutiny.", "他的数据经受住了专家的审查。" },
+    /* 雅思高频词 (14..19) */
+    { "allocate", "/'aelakeit/", "v. 分配；划拨（资金等）",
+      "Allocate twenty minutes daily for review.", "每天分配二十分钟用于复习。",
+      "More funds were allocated to libraries.", "更多资金被划拨给了图书馆。" },
+    { "catalyst", "/'kaetalist/", "n. 催化剂；促进因素",
+      "Curiosity is a catalyst for learning.", "好奇心是学习的强大催化剂。",
+      "The talk acted as a catalyst for change.", "那次谈话成为了真正变革的契机。" },
+    { "feasible", "/'fi:zabal/", "adj. 可行的；切实可行的",
+      "This pocket e-ink reader is feasible.", "这款口袋墨水屏阅读器切实可行。",
+      "We must pick the most feasible plan.", "我们必须选出最可行的方案。" },
+    { "mitigate", "/'mitigeit/", "v. 减轻；缓和",
+      "Urban parks help mitigate summer heat.", "城市公园有助于缓解夏季热浪。",
+      "Early planning mitigates project risks.", "提前规划能减轻大部分项目风险。" },
+    { "pragmatic", "/praeg'maetik/", "adj. 务实的；实用的",
+      "Take a pragmatic approach to this task.", "对这项任务采取务实的做法。",
+      "Static screens are a pragmatic choice.", "静态画面是务实的省电选择。" },
+    { "ubiquitous", "/ju:'bikwitas/", "adj. 无处不在的",
+      "Smartphones are ubiquitous in daily life.", "智能手机在日常生活中无处不在。",
+      "Coffee shops are ubiquitous on this road.", "这条街上随处可见咖啡馆。" },
+};
+
+#define VOCAB_TOTAL_WORDS ((uint8_t)(sizeof(k_vocab_words) / sizeof(k_vocab_words[0])))
+
+static const mp_vocab_book_t k_vocab_books[] = {
+    { "四级高频核心", 0, 8 },
+    { "考研核心词汇", 8, 6 },
+    { "雅思高频词",   14, 6 },
+};
+#define VOCAB_BOOK_COUNT ((uint8_t)(sizeof(k_vocab_books) / sizeof(k_vocab_books[0])))
+
+typedef struct {
+    const char *title;
+    const char *artist;
+    const char *dur;
+} mp_music_track_t;
+
+static const mp_music_track_t k_music_tracks[] = {
+    { "卡农 · 八音盒",   "待接I2S音频引脚", "03:20" },
+    { "天空之城 · 钢琴", "待接I2S音频引脚", "03:45" },
+    { "雨夜自习 Lo-Fi",  "待接I2S音频引脚", "04:10" },
+};
+#define MUSIC_TRACK_COUNT ((uint8_t)(sizeof(k_music_tracks) / sizeof(k_music_tracks[0])))
+
+static const char *const k_clock_names[MP_CLOCK_STYLE_COUNT] = {
+    "极简大字",
+    "壁纸悬浮卡",
+    "复古电子表",
+    "国风书斋历",
+    "极客仪表盘",
+};
+
+static const char *const k_music_modes[3] = {
+    "列表循环",
+    "单曲循环",
+    "随机播放",
+};
+
+static const char *const k_wp_names[MP_WP_SLOT_COUNT] = {
+    "远山落日",
+    "水墨波纹",
+    "静心书签",
+};
+
+/* ================================================================== *
+ * 2. 绘图辅助原语（圆角框、点线、7段数码管、分段条、自动换行）
+ * ================================================================== */
+static void rrect_frame(uint8_t *fb, int x, int y, int w, int h, int black)
+{
+    if (w < 4 || h < 4) {
+        gfx_frame(fb, x, y, w, h, black);
+        return;
+    }
+    gfx_hline(fb, x + 1, x + w - 2, y, black);
+    gfx_hline(fb, x + 1, x + w - 2, y + h - 1, black);
+    gfx_vline(fb, x, y + 1, y + h - 2, black);
+    gfx_vline(fb, x + w - 1, y + 1, y + h - 2, black);
+}
+
+static void rrect_fill(uint8_t *fb, int x, int y, int w, int h, int black)
+{
+    if (w <= 0 || h <= 0) return;
+    if (w < 4 || h < 4) {
+        gfx_rect(fb, x, y, w, h, black);
+        return;
+    }
+    gfx_hline(fb, x + 1, x + w - 2, y, black);
+    for (int j = 1; j < h - 1; j++) {
+        gfx_hline(fb, x, x + w - 1, y + j, black);
+    }
+    gfx_hline(fb, x + 1, x + w - 2, y + h - 1, black);
+}
+
+static void dotted_hline(uint8_t *fb, int x0, int x1, int y)
+{
+    for (int x = x0; x <= x1; x += 3) {
+        gfx_px(fb, x, y, 1);
+    }
+}
+
+static void draw_seg_bar(uint8_t *fb, int x, int y, int w, int h, int pct)
+{
+    rrect_frame(fb, x, y, w, h, 1);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int inner = w - 4;
+    int fill = (inner * pct + 50) / 100;
+    for (int dx = 0; dx < fill; dx++) {
+        if ((dx % 4) != 3) {
+            gfx_vline(fb, x + 2 + dx, y + 2, y + h - 3, 1);
+        }
+    }
+}
+
+static const uint8_t k_seg7[10] = {
+    0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f
+};
+
+static void seg7_h(uint8_t *fb, int x, int y, int len, int t, int black)
+{
+    for (int r = 0; r < t; r++) {
+        int inset = (r < t - 1 - r) ? r : (t - 1 - r);
+        gfx_hline(fb, x + inset, x + len - 1 - inset, y + r, black);
+    }
+}
+
+static void seg7_v(uint8_t *fb, int x, int y, int len, int t, int black)
+{
+    for (int c = 0; c < t; c++) {
+        int inset = (c < t - 1 - c) ? c : (t - 1 - c);
+        gfx_vline(fb, x + c, y + inset, y + len - 1 - inset, black);
+    }
+}
+
+static void draw_seg7_digit(uint8_t *fb, int x, int y, int w, int h, int t,
+                            int digit, int black)
+{
+    uint8_t m = k_seg7[digit % 10];
+    int half = h / 2;
+    if (m & 0x01) seg7_h(fb, x + 2, y, w - 4, t, black);
+    if (m & 0x02) seg7_v(fb, x + w - t, y + 2, half - 2, t, black);
+    if (m & 0x04) seg7_v(fb, x + w - t, y + half + 1, h - half - 2, t, black);
+    if (m & 0x08) seg7_h(fb, x + 2, y + h - t, w - 4, t, black);
+    if (m & 0x10) seg7_v(fb, x, y + half + 1, h - half - 2, t, black);
+    if (m & 0x20) seg7_v(fb, x, y + 2, half - 2, t, black);
+    if (m & 0x40) seg7_h(fb, x + 2, y + half - t / 2, w - 4, t, black);
+}
+
+static void draw_seg7_pair(uint8_t *fb, int x, int y, int dw, int dh, int t,
+                           int gap, int val, int black)
+{
+    if (val < 0) val = 0;
+    draw_seg7_digit(fb, x, y, dw, dh, t, (val / 10) % 10, black);
+    draw_seg7_digit(fb, x + dw + gap, y, dw, dh, t, val % 10, black);
+}
+
+static void draw_note_icon(uint8_t *fb, int x, int y)
+{
+    static const uint16_t rows[11] = {
+        0x01e, 0x012, 0x012, 0x012, 0x012, 0x012,
+        0x072, 0x0f6, 0x0f7, 0x063, 0x000
+    };
+    for (int r = 0; r < 11; r++) {
+        for (int c = 0; c < 10; c++) {
+            if (rows[r] & (uint16_t)(0x200u >> c)) {
+                gfx_px(fb, x + c, y + r, 1);
+            }
+        }
+    }
+}
+
+static void draw_simple_status(uint8_t *fb, const mp_ui_state_t *st,
+                               const char *left, const char *mid, bool line)
+{
+    if (left && left[0]) {
+        mp_utf8_draw_px(fb, 8, 3, left, 12, 110, 1);
+    }
+    char tbuf[12];
+    const char *center = mid;
+    if (!center) {
+        snprintf(tbuf, sizeof(tbuf), "%02u:%02u",
+                 (unsigned)(st->hour % 24u), (unsigned)(st->min % 60u));
+        center = tbuf;
+    }
+    if (center && center[0]) {
+        int cw = mp_utf8_width_px(center, 12);
+        mp_utf8_draw_px(fb, (MP_FB_W - cw) / 2, 3, center, 12, 100, 1);
+    }
+    if (mp_custom.music_playing) {
+        draw_note_icon(fb, 181, 3);
+    }
+    mp_ui_battery(fb, MP_BATT_X, MP_BATT_Y, st->battery, st->battery_valid, st->charging);
+    if (line) {
+        gfx_hline(fb, 0, MP_FB_W - 1, MP_RULE_Y, 1);
+    }
+}
+
+static void draw_bottom_hint_str(uint8_t *fb, const char *utf8)
+{
+    gfx_hline(fb, 0, MP_FB_W - 1, 103, 1);
+    mp_utf8_draw_center_px(fb, 107, utf8, 10, 1);
+}
+
+static int utf8_step(const uint8_t *p, uint32_t *cp)
+{
+    if (p[0] < 0x80u) { *cp = p[0]; return 1; }
+    if ((p[0] & 0xE0u) == 0xC0u && p[1]) {
+        *cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu);
+        return 2;
+    }
+    if ((p[0] & 0xF0u) == 0xE0u && p[1] && p[2]) {
+        *cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) |
+              (uint32_t)(p[2] & 0x3Fu);
+        return 3;
+    }
+    *cp = '?';
+    return 1;
+}
+
+static int draw_wrapped_utf8(uint8_t *fb, int x, int y, const char *s,
+                             uint8_t px, int max_w, int line_h, int max_lines, int black)
+{
+    if (!s || max_lines <= 0) return 0;
+    const uint8_t *p = (const uint8_t *)s;
+    int lines_drawn = 0;
+    char lbuf[96];
+    while (*p && lines_drawn < max_lines) {
+        int li = 0;
+        int w = 0;
+        while (*p) {
+            if (*p == '\r') { p++; continue; }
+            if (*p == '\n') { p++; break; }
+            uint32_t cp = 0;
+            int nb = utf8_step(p, &cp);
+            int adv = mp_mix_char_adv(cp, px);
+            if (w + adv > max_w && li > 0) break;
+            if (li + nb >= (int)sizeof(lbuf) - 1) break;
+            memcpy(lbuf + li, p, (size_t)nb);
+            li += nb;
+            w += adv;
+            p += nb;
+        }
+        lbuf[li] = '\0';
+        mp_utf8_draw_px(fb, x, y + lines_drawn * line_h, lbuf, px, max_w, black);
+        lines_drawn++;
+    }
+    return lines_drawn;
+}
+
+/* ================================================================== *
+ * 3. 状态初始化与查询
+ * ================================================================== */
+void mp_custom_init(void)
+{
+    memset(&mp_custom, 0, sizeof(mp_custom));
+    mp_custom.music_volume = 70;
+    mp_custom.lock_prev_screen = MP_SCREEN_HOME;
+}
+
+const char *mp_custom_clock_name(uint8_t style)
+{
+    return k_clock_names[style % MP_CLOCK_STYLE_COUNT];
+}
+
+const char *mp_custom_font_label(uint8_t px)
+{
+    if (px == 10u) return "微字 10px";
+    if (px == 12u) return "小字 12px";
+    return "中小 14px";
+}
+
+uint8_t mp_custom_vocab_book_count(void)
+{
+    return VOCAB_BOOK_COUNT;
+}
+
+uint8_t mp_custom_vocab_wrong_count(void)
+{
+    uint8_t cnt = 0;
+    for (uint8_t i = 0; i < VOCAB_TOTAL_WORDS; i++) {
+        if (mp_custom.vocab_wrong_mask & (1u << i)) cnt++;
+    }
+    return cnt;
+}
+
+uint8_t mp_custom_music_count(void)
+{
+    return MUSIC_TRACK_COUNT;
+}
+
+bool mp_custom_vocab_start(uint8_t book_sel)
+{
+    mp_custom.vocab_queue_len = 0;
+    mp_custom.vocab_cur_book = book_sel;
+    if (book_sel >= VOCAB_BOOK_COUNT) {
+        for (uint8_t i = 0; i < VOCAB_TOTAL_WORDS; i++) {
+            if (mp_custom.vocab_wrong_mask & (1u << i)) {
+                mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = i;
+            }
+        }
+    } else {
+        const mp_vocab_book_t *bk = &k_vocab_books[book_sel];
+        for (uint8_t i = 0; i < bk->count; i++) {
+            uint8_t gid = (uint8_t)(bk->start + i);
+            if (!(mp_custom.vocab_mastered_mask & (1u << gid))) {
+                mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = gid;
+            }
+        }
+        if (mp_custom.vocab_queue_len == 0) {
+            for (uint8_t i = 0; i < bk->count; i++) {
+                mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = (uint8_t)(bk->start + i);
+            }
+        }
+    }
+    if (mp_custom.vocab_queue_len == 0) return false;
+    mp_custom.vocab_queue_init = mp_custom.vocab_queue_len;
+    mp_custom.vocab_queue_pos = 0;
+    mp_custom.vocab_sub_page = 0;
+    mp_custom.vocab_answered = 0;
+    mp_custom.vocab_choice = 0;
+    mp_custom.vocab_edited = 0;
+    mp_custom.vocab_known_cnt = 0;
+    mp_custom.vocab_wrong_cnt = 0;
+    return true;
+}
+
+void mp_custom_vocab_commit_next(void)
+{
+    if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) return;
+    uint8_t gid = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
+    if (mp_custom.vocab_choice == 1u) {
+        mp_custom.vocab_mastered_mask |= (1u << gid);
+        mp_custom.vocab_wrong_mask &= ~(1u << gid);
+        mp_custom.vocab_known_cnt++;
+    } else {
+        mp_custom.vocab_mastered_mask &= ~(1u << gid);
+        mp_custom.vocab_wrong_mask |= (1u << gid);
+        mp_custom.vocab_wrong_cnt++;
+        if (mp_custom.vocab_queue_len < 30u &&
+            mp_custom.vocab_queue_len < (uint8_t)(mp_custom.vocab_queue_init * 2u)) {
+            mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = gid;
+        }
+    }
+    mp_custom.vocab_queue_pos++;
+    mp_custom.vocab_sub_page = 0;
+    mp_custom.vocab_answered = 0;
+    mp_custom.vocab_choice = 0;
+    mp_custom.vocab_edited = 0;
+}
+
+/* ================================================================== *
+ * 4. 四卡片主桌面【单词】【小说】【音乐】【设置】
+ * ================================================================== */
+static void draw_card_icon(uint8_t *fb, int kind, int cx, int y, int fg)
+{
+    if (kind == 0) {
+        int x = cx - 12;
+        rrect_frame(fb, x, y, 24, 21, fg);
+        gfx_hline(fb, x + 2, x + 21, y + 4, fg);
+        mp_utf8_draw_px(fb, x + 5, y + 7, "Aa", 12, 16, fg);
+    } else if (kind == 1) {
+        int x = cx - 13;
+        rrect_frame(fb, x, y + 1, 13, 19, fg);
+        rrect_frame(fb, x + 12, y + 1, 13, 19, fg);
+        gfx_hline(fb, x + 3, x + 9, y + 6, fg);
+        gfx_hline(fb, x + 3, x + 9, y + 10, fg);
+        gfx_hline(fb, x + 3, x + 9, y + 14, fg);
+        gfx_hline(fb, x + 16, x + 22, y + 6, fg);
+        gfx_hline(fb, x + 16, x + 22, y + 10, fg);
+        gfx_hline(fb, x + 16, x + 22, y + 14, fg);
+    } else if (kind == 2) {
+        int x = cx - 11;
+        gfx_rect(fb, x + 5, y + 1, 13, 3, fg);
+        gfx_rect(fb, x + 5, y + 5, 13, 2, fg);
+        gfx_rect(fb, x + 5, y + 1, 2, 15, fg);
+        gfx_rect(fb, x + 16, y + 1, 2, 13, fg);
+        rrect_fill(fb, x + 1, y + 14, 6, 5, fg);
+        rrect_fill(fb, x + 12, y + 12, 6, 5, fg);
+    } else {
+        int x = cx - 12;
+        gfx_hline(fb, x + 1, x + 22, y + 4, fg);
+        rrect_fill(fb, x + 5, y + 2, 4, 5, fg);
+        gfx_hline(fb, x + 1, x + 22, y + 10, fg);
+        rrect_fill(fb, x + 14, y + 8, 4, 5, fg);
+        gfx_hline(fb, x + 1, x + 22, y + 16, fg);
+        rrect_fill(fb, x + 8, y + 14, 4, 5, fg);
+    }
+}
+
+void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_count)
+{
+    static const char *const k_wk[8] = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+    char left[24];
+    uint8_t wk = (st->week >= 1 && st->week <= 7) ? st->week : 1;
+    snprintf(left, sizeof(left), "%u月%u日 %s",
+             (unsigned)(st->month ? st->month : 1),
+             (unsigned)(st->day ? st->day : 1), k_wk[wk]);
+    draw_simple_status(fb, st, left, NULL, true);
+
+    static const char *const k_titles[4] = { "单词", "小说", "音乐", "设置" };
+    char subs[4][16];
+    uint8_t wc = mp_custom_vocab_wrong_count();
+    if (wc > 0) snprintf(subs[0], sizeof(subs[0]), "生词%u", (unsigned)wc);
+    else snprintf(subs[0], sizeof(subs[0]), "%u词书", (unsigned)VOCAB_BOOK_COUNT);
+    snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
+    snprintf(subs[2], sizeof(subs[2]), "%s", mp_custom.music_playing ? "播放中" : "3首歌");
+    snprintf(subs[3], sizeof(subs[3]), "壁纸%u", (unsigned)(mp_settings.active_wp_slot % 3u) + 1u);
+
+    const int pos[4] = { 7, 67, 127, 187 };
+    for (int i = 0; i < 4; i++) {
+        int x = pos[i];
+        bool sel = (mp_custom.home_sel == (uint8_t)i);
+        if (sel) {
+            rrect_fill(fb, x, 24, 56, 74, 1);
+        } else {
+            rrect_frame(fb, x, 24, 56, 74, 1);
+            rrect_frame(fb, x + 1, 25, 54, 72, 1);
+        }
+        int fg = sel ? 0 : 1;
+        draw_card_icon(fb, i, x + 28, 32, fg);
+        int tw = mp_utf8_width_px(k_titles[i], 16);
+        mp_utf8_draw_px(fb, x + (56 - tw) / 2, 59, k_titles[i], 16, 56, fg);
+        int sw = mp_utf8_width_px(subs[i], 10);
+        mp_utf8_draw_px(fb, x + (56 - sw) / 2, 80, subs[i], 10, 56, fg);
+    }
+
+    draw_bottom_hint_str(fb, "[◀▶]选卡片   [○]进入   长按[▶]锁屏");
+}
+
+/* ================================================================== *
+ * 5. 背单词页面（双胶囊模式栏 + 看中想英强反白顶栏 + 例句翻页 + 改判）
+ * ================================================================== */
+void mp_custom_render_vocab_books(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "背单词 · 词书", "", true);
+
+    bool is_cn = (mp_settings.vocab_mode == MP_VOCAB_MODE_CN2EN);
+    if (!is_cn) rrect_fill(fb, 6, 20, 116, 17, 1);
+    else rrect_frame(fb, 6, 20, 116, 17, 1);
+    mp_utf8_draw_px(fb, 12, 23, !is_cn ? "● 看英想中(当前)" : "  看英想中", 12, 108, !is_cn ? 0 : 1);
+
+    if (is_cn) rrect_fill(fb, 128, 20, 116, 17, 1);
+    else rrect_frame(fb, 128, 20, 116, 17, 1);
+    mp_utf8_draw_px(fb, 134, 23, is_cn ? "● 看中想英(当前)" : "  看中想英", 12, 108, is_cn ? 0 : 1);
+
+    int total = VOCAB_BOOK_COUNT + 1;
+    int vis = 3;
+    int scroll = 0;
+    if (total > vis) {
+        scroll = (int)mp_custom.vocab_book_sel - 1;
+        if (scroll < 0) scroll = 0;
+        if (scroll > total - vis) scroll = total - vis;
+    }
+    int bar_w = 232;
+    for (int i = 0; i < vis && (scroll + i) < total; i++) {
+        int idx = scroll + i;
+        int top = 40 + i * 20;
+        bool sel = (idx == (int)mp_custom.vocab_book_sel);
+        int fg = sel ? 0 : 1;
+        if (sel) rrect_fill(fb, 6, top, bar_w, 19, 1);
+
+        const char *name;
+        char rbuf[20];
+        if (idx < VOCAB_BOOK_COUNT) {
+            const mp_vocab_book_t *bk = &k_vocab_books[idx];
+            uint8_t done = 0;
+            for (uint8_t k = 0; k < bk->count; k++) {
+                if (mp_custom.vocab_mastered_mask & (1u << (bk->start + k))) done++;
+            }
+            name = bk->name;
+            snprintf(rbuf, sizeof(rbuf), "%u/%u词", (unsigned)done, (unsigned)bk->count);
+        } else {
+            name = "★ 生词本 (错词复习)";
+            snprintf(rbuf, sizeof(rbuf), "%u词", (unsigned)mp_custom_vocab_wrong_count());
+        }
+        mp_utf8_draw_px(fb, 12, top + 2, name, 14, bar_w - 58, fg);
+        int rw = mp_utf8_width_px(rbuf, 12);
+        mp_utf8_draw_px(fb, 6 + bar_w - rw - 6, top + 4, rbuf, 12, rw + 2, fg);
+    }
+    for (int y = 41; y <= 98; y += 3) gfx_px(fb, 243, y, 1);
+    int kh = (58 * vis) / total;
+    if (kh < 12) kh = 12;
+    int ky = 41 + ((58 - kh) * scroll) / (total - vis);
+    gfx_rect(fb, 243, ky, 2, kh, 1);
+
+    draw_bottom_hint_str(fb, "[◀▶]选词书  [▭]切中/英  [○]背词  [×]回主页");
+}
+
+static void mask_word_in_sentence(const char *src, const char *word, char *dst, size_t cap)
+{
+    size_t wlen = strlen(word);
+    size_t di = 0;
+    const char *p = src;
+    while (*p && di + 8 < cap) {
+        bool match = (wlen > 0);
+        for (size_t k = 0; k < wlen && match; k++) {
+            if (tolower((unsigned char)p[k]) != tolower((unsigned char)word[k])) match = false;
+        }
+        if (match) {
+            memcpy(dst + di, "______", 6);
+            di += 6;
+            p += wlen;
+        } else {
+            dst[di++] = *p++;
+        }
+    }
+    dst[di] = '\0';
+}
+
+void mp_custom_render_vocab_study(uint8_t *fb, const mp_ui_state_t *st)
+{
+    if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) {
+        mp_custom_render_vocab_summary(fb, st);
+        return;
+    }
+    uint8_t gid = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
+    const mp_vocab_word_t *w = &k_vocab_words[gid % VOCAB_TOTAL_WORDS];
+    bool is_cn = (mp_settings.vocab_mode == MP_VOCAB_MODE_CN2EN);
+    const char *bname = (mp_custom.vocab_cur_book < VOCAB_BOOK_COUNT)
+                            ? k_vocab_books[mp_custom.vocab_cur_book].name
+                            : "生词本";
+    char prog[24];
+    if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_init) {
+        snprintf(prog, sizeof(prog), "重考 %u/%u",
+                 (unsigned)(mp_custom.vocab_queue_pos - mp_custom.vocab_queue_init + 1u),
+                 (unsigned)(mp_custom.vocab_queue_len - mp_custom.vocab_queue_init));
+    } else {
+        snprintf(prog, sizeof(prog), "%u/%u",
+                 (unsigned)(mp_custom.vocab_queue_pos + 1u),
+                 (unsigned)mp_custom.vocab_queue_init);
+    }
+
+    if (is_cn) {
+        gfx_rect(fb, 0, 0, MP_FB_W, 18, 1);
+        mp_utf8_draw_px(fb, 6, 3, "★ 看中想英", 12, 82, 0);
+        char mid[32];
+        snprintf(mid, sizeof(mid), "%s", prog);
+        int mw = mp_utf8_width_px(mid, 12);
+        mp_utf8_draw_px(fb, (MP_FB_W - mw) / 2 + 8, 3, mid, 12, 100, 0);
+        char bat[12];
+        snprintf(bat, sizeof(bat), "%u%%", (unsigned)st->battery);
+        mp_utf8_draw_px(fb, 214, 3, bat, 12, 34, 0);
+    } else {
+        char lhdr[32];
+        snprintf(lhdr, sizeof(lhdr), "英→中·%.12s", bname);
+        draw_simple_status(fb, st, lhdr, prog, true);
+    }
+
+    uint8_t pg = mp_custom.vocab_sub_page % 3u;
+    char pgl[12];
+    snprintf(pgl, sizeof(pgl), "< %u/3 >", (unsigned)(pg + 1u));
+    int pgw = mp_utf8_width_px(pgl, 10);
+    mp_utf8_draw_px(fb, MP_FB_W - pgw - 6, 22, pgl, 10, pgw + 2, 1);
+
+    if (pg == 0u) {
+        if (!mp_custom.vocab_answered) {
+            if (!is_cn) {
+                uint8_t wpx = 24;
+                if (mp_utf8_width_px(w->word, 24) > 205) wpx = 20;
+                if (mp_utf8_width_px(w->word, wpx) > 205) wpx = 16;
+                mp_utf8_draw_center_px(fb, 30, w->word, wpx, 1);
+                mp_utf8_draw_center_px(fb, 60, w->phon, 12, 1);
+                dotted_hline(fb, 18, 231, 79);
+                mp_utf8_draw_center_px(fb, 85, "点 [○]认识/[×]不认识 看中文 · [◀▶]翻例句", 10, 1);
+            } else {
+                rrect_fill(fb, 8, 22, 54, 14, 1);
+                mp_utf8_draw_px(fb, 12, 24, "想出英文", 10, 48, 0);
+                draw_wrapped_utf8(fb, 10, 40, w->mean, 14, 230, 17, 2, 1);
+                char blanks[48];
+                size_t wl = strlen(w->word);
+                if (wl > 12) wl = 12;
+                size_t bi = 0;
+                blanks[bi++] = '['; blanks[bi++] = ' ';
+                for (size_t k = 0; k < wl; k++) { blanks[bi++] = '_'; blanks[bi++] = ' '; }
+                snprintf(blanks + bi, sizeof(blanks) - bi, "] (%u字母)", (unsigned)strlen(w->word));
+                mp_utf8_draw_center_px(fb, 78, blanks, 10, 1);
+                mp_utf8_draw_center_px(fb, 91, "点 [○]认识/[×]不认识 揭晓英文 · [▭]发音", 10, 1);
+            }
+        } else {
+            uint8_t wpx = (mp_utf8_width_px(w->word, 20) > 190) ? 16 : 20;
+            mp_utf8_draw_px(fb, 8, 22, w->word, wpx, 195, 1);
+            mp_utf8_draw_px(fb, 8, 45, w->phon, 10, 230, 1);
+            draw_wrapped_utf8(fb, 8, 59, w->mean, 12, 234, 13, 2, 1);
+
+            const char *badge;
+            if (mp_custom.vocab_edited == 1u) badge = "已改为:[○]认识  短按○进入下一词";
+            else if (mp_custom.vocab_edited == 2u) badge = "已改为:[×]不认识  短按○进入下一词";
+            else if (mp_custom.vocab_choice == 1u) badge = "已标:[○]认识  长按×改不认识  短按○继续";
+            else badge = "已标:[×]不认识  长按○改认识  短按○继续";
+            rrect_fill(fb, 6, 86, 238, 15, 1);
+            mp_utf8_draw_px(fb, 11, 88, badge, 10, 228, 0);
+        }
+    } else {
+        const char *en = (pg == 1u) ? w->ex1_en : w->ex2_en;
+        const char *cn = (pg == 1u) ? w->ex1_cn : w->ex2_cn;
+        char hdr[40];
+        if (is_cn && !mp_custom.vocab_answered) {
+            snprintf(hdr, sizeof(hdr), "例句 %u (中→英 挖空)", (unsigned)pg);
+        } else {
+            snprintf(hdr, sizeof(hdr), "%s · 例句 %u", w->word, (unsigned)pg);
+        }
+        mp_utf8_draw_px(fb, 8, 22, hdr, 12, 185, 1);
+        gfx_hline(fb, 8, 241, 37, 1);
+        if (is_cn && !mp_custom.vocab_answered) {
+            char masked[96];
+            mask_word_in_sentence(en, w->word, masked, sizeof(masked));
+            draw_wrapped_utf8(fb, 8, 42, masked, 12, 234, 14, 2, 1);
+        } else {
+            draw_wrapped_utf8(fb, 8, 42, en, 12, 234, 14, 2, 1);
+        }
+        draw_wrapped_utf8(fb, 8, 74, cn, 10, 234, 12, 2, 1);
+    }
+
+    if (!mp_custom.vocab_answered) {
+        draw_bottom_hint_str(fb, "[◀▶]例句  [▭]发音  [○]认识  [×]不认识");
+    } else {
+        draw_bottom_hint_str(fb, "[◀▶]例句  [▭]发音  [○]下一词  长按[◀]退出");
+    }
+}
+
+void mp_custom_render_vocab_summary(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "本组学习完成", "", true);
+    mp_utf8_draw_center_px(fb, 26, "本组单词背诵完成!", 16, 1);
+    uint16_t tot = mp_custom.vocab_known_cnt + mp_custom.vocab_wrong_cnt;
+    if (tot == 0) tot = 1;
+    uint16_t acc = (uint16_t)((mp_custom.vocab_known_cnt * 100u) / tot);
+    rrect_frame(fb, 16, 48, 218, 46, 1);
+    char s1[48], s2[40];
+    snprintf(s1, sizeof(s1), "认识 %u · 生词 %u · 掌握 %u%%",
+             (unsigned)mp_custom.vocab_known_cnt,
+             (unsigned)mp_custom.vocab_wrong_cnt, (unsigned)acc);
+    snprintf(s2, sizeof(s2), "当前生词本累计: %u 词", (unsigned)mp_custom_vocab_wrong_count());
+    mp_utf8_draw_center_px(fb, 55, s1, 10, 1);
+    mp_utf8_draw_center_px(fb, 74, s2, 12, 1);
+    draw_bottom_hint_str(fb, "[○]再学一组   [×]返回词书列表");
+}
+
+/* ================================================================== *
+ * 6. 纯静态零动图省电【音乐】播放器
+ * ================================================================== */
+static void draw_static_vinyl(uint8_t *fb, int cx, int cy, int r, bool playing)
+{
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= r * r && d2 >= (r - 2) * (r - 2)) gfx_px(fb, cx + dx, cy + dy, 1);
+            else if (d2 <= r * r && d2 >= 81) {
+                if (((d2 / 14) % 2) == 0) gfx_px(fb, cx + dx, cy + dy, 1);
+            } else if (d2 < 81) {
+                gfx_px(fb, cx + dx, cy + dy, 0);
+            }
+        }
+    }
+    if (playing) {
+        for (int col = 0; col < 7; col++) {
+            int hh = 4 - (col * 4) / 6;
+            if (hh < 0) hh = 0;
+            gfx_vline(fb, cx - 2 + col, cy - hh, cy + hh, 1);
+        }
+    } else {
+        gfx_rect(fb, cx - 4, cy - 4, 3, 9, 1);
+        gfx_rect(fb, cx + 2, cy - 4, 3, 9, 1);
+    }
+}
+
+void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "音乐曲库", "共3首", true);
+    for (int i = 0; i < MUSIC_TRACK_COUNT; i++) {
+        int top = 21 + i * 21;
+        bool sel = (mp_custom.music_sel == (uint8_t)i);
+        int fg = sel ? 0 : 1;
+        if (sel) rrect_fill(fb, 6, top, 238, 19, 1);
+        char line[48];
+        snprintf(line, sizeof(line), "%s%s",
+                 (mp_custom.music_playing && mp_custom.music_idx == (uint8_t)i) ? "♪ " : "",
+                 k_music_tracks[i].title);
+        mp_utf8_draw_px(fb, 12, top + 2, line, 14, 178, fg);
+        int rw = mp_utf8_width_px(k_music_tracks[i].dur, 12);
+        mp_utf8_draw_px(fb, 240 - rw, top + 4, k_music_tracks[i].dur, 12, rw + 2, fg);
+    }
+    draw_bottom_hint_str(fb, "[◀▶]选歌   [○]播放   [▭]回主桌面");
+}
+
+void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
+{
+    const mp_music_track_t *tr = &k_music_tracks[mp_custom.music_idx % MUSIC_TRACK_COUNT];
+    char mid[28];
+    snprintf(mid, sizeof(mid), "%u/%u %s",
+             (unsigned)(mp_custom.music_idx + 1u),
+             (unsigned)MUSIC_TRACK_COUNT,
+             k_music_modes[mp_custom.music_mode % 3u]);
+    draw_simple_status(fb, st, "音乐播放", mid, true);
+
+    draw_static_vinyl(fb, 33, 54, 22, mp_custom.music_playing != 0);
+
+    mp_utf8_draw_px(fb, 64, 26, tr->title, 16, 180, 1);
+    char meta[48];
+    snprintf(meta, sizeof(meta), "%s · %s", tr->artist, tr->dur);
+    mp_utf8_draw_px(fb, 64, 46, meta, 10, 180, 1);
+
+    char vol[20];
+    snprintf(vol, sizeof(vol), "音量 %u%%", (unsigned)mp_custom.music_volume);
+    mp_utf8_draw_px(fb, 64, 63, vol, 10, 58, 1);
+    draw_seg_bar(fb, 124, 62, 118, 11, mp_custom.music_volume);
+
+    dotted_hline(fb, 64, 240, 79);
+    mp_utf8_draw_px(fb, 64, 85,
+                    mp_custom.music_playing ? "状态: 播放中 (静显省电)" : "状态: 已暂停",
+                    10, 180, 1);
+
+    draw_bottom_hint_str(fb, "[◀▶]音量  [○]播/停  [×]下首  [▭]曲库");
+}
+
+/* ================================================================== *
+ * 7. 3 槽壁纸与 5 款高颜值锁屏时钟表盘
+ * ================================================================== */
+static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
+{
+    slot %= MP_WP_SLOT_COUNT;
+    if (slot == 0u) {
+        /* 槽 1：远山落日 (纯整数像素山水) */
+        for (int y = 0; y < MP_FB_H; y++) {
+            for (int x = 0; x < MP_FB_W; x++) {
+                int dx = x - 188, dy = y - 34;
+                int d2 = dx * dx + dy * dy;
+                int r1 = 64 + ((x * 3) % 40 < 20 ? ((x * 3) % 20) - 10 : 10 - ((x * 3) % 20));
+                int r2 = 88 + (((x + 25) * 2) % 36 < 18 ? (((x + 25) * 2) % 18) - 9 : 9 - (((x + 25) * 2) % 18));
+                int ink = 0;
+                if (d2 < 361) ink = ((x + y) & 1);
+                else if (d2 < 441) ink = 1;
+                if (y > r1 && y <= r2) ink = (((x + y * 3) % 3) == 0);
+                if (y > r2) ink = (((x + y) % 5) != 0);
+                if (ink) gfx_px(fb, x, y, 1);
+            }
+        }
+    } else if (slot == 1u) {
+        /* 槽 2：水墨波纹 */
+        for (int y = 0; y < MP_FB_H; y++) {
+            for (int x = 0; x < MP_FB_W; x++) {
+                int v = ((x * 2 + y * 3) % 28);
+                int ink = (v < 7) || (v < 13 && ((x + y) & 1));
+                if (ink) gfx_px(fb, x, y, 1);
+            }
+        }
+    } else {
+        /* 槽 3：静心书签 */
+        gfx_rect(fb, 0, 0, MP_FB_W, 5, 1);
+        gfx_rect(fb, 0, MP_FB_H - 5, MP_FB_W, 5, 1);
+        gfx_rect(fb, 0, 0, 5, MP_FB_H, 1);
+        gfx_rect(fb, MP_FB_W - 5, 0, 5, MP_FB_H, 1);
+        gfx_frame(fb, 9, 9, MP_FB_W - 18, MP_FB_H - 18, 1);
+        mp_utf8_draw_center_px(fb, 36, "开卷有益 · 静心阅读", 16, 1);
+        mp_utf8_draw_center_px(fb, 68, "Paperang E2 Pocket", 12, 1);
+    }
+}
+
+static void draw_wp_4000(uint8_t *fb, const uint8_t *img, bool valid, uint8_t slot)
+{
+    if (valid && img) {
+        for (int y = 0; y < MP_FB_H; y++) {
+            int sy = y + 6;
+            int band = (sy >> 3) * MP_FB_W;
+            uint8_t mask = (uint8_t)(1u << (sy & 7));
+            for (int x = 0; x < MP_FB_W; x++) {
+                if (img[band + x] & mask) {
+                    gfx_px(fb, x, y, 1);
+                }
+            }
+        }
+    } else {
+        draw_builtin_wp(fb, slot);
+    }
+}
+
+void mp_custom_render_wp_setting(uint8_t *fb, const mp_ui_state_t *st,
+                                 const uint8_t *slot_img, bool slot_valid)
+{
+    (void)st;
+    uint8_t slot = mp_custom.wp_preview_slot % MP_WP_SLOT_COUNT;
+    draw_wp_4000(fb, slot_img, slot_valid, slot);
+
+    rrect_fill(fb, 6, 98, 238, 21, 0);
+    rrect_frame(fb, 6, 98, 238, 21, 1);
+    bool active = (mp_settings.active_wp_slot == slot);
+    char info[64];
+    snprintf(info, sizeof(info), "壁纸%u/3:%s%s ◀▶换 ○启用",
+             (unsigned)(slot + 1u),
+             slot_valid ? "自定义图" : k_wp_names[slot],
+             active ? "[当前]" : "");
+    mp_utf8_draw_px(fb, 10, 103, info, 12, 230, 1);
+}
+
+static const char *shichen_name(uint8_t hh)
+{
+    static const char *const k_sc[12] = {
+        "子时", "丑时", "寅时", "卯时", "辰时", "巳时",
+        "午时", "未时", "申时", "酉时", "戌时", "亥时"
+    };
+    return k_sc[((hh + 1u) % 24u) / 2u];
+}
+
+static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
+                              uint8_t style, bool is_preview,
+                              const uint8_t *wp_img, bool wp_valid)
+{
+    static const char *const k_wk_full[8] = {"", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"};
+    static const char *const k_wk_s[8] = {"", "周一", "周二", "周三", "周四", "周五", "周六", "周日"};
+    static const char *const k_wk_en[8] = {"", "MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"};
+    static const char *const k_mon_cn[13] = {
+        "", "一月", "二月", "三月", "四月", "五月", "六月",
+        "七月", "八月", "九月", "十月", "十一月", "十二月"
+    };
+    uint16_t yy = st->year ? st->year : 2026;
+    uint8_t mo = (st->month >= 1 && st->month <= 12) ? st->month : 1;
+    uint8_t dy = (st->day >= 1 && st->day <= 31) ? st->day : 1;
+    uint8_t wk = (st->week >= 1 && st->week <= 7) ? st->week : 1;
+    uint8_t hh = st->hour % 24u;
+    uint8_t mi = st->min % 60u;
+
+    char tstr[8], dstr[16];
+    snprintf(tstr, sizeof(tstr), "%02u:%02u", (unsigned)hh, (unsigned)mi);
+    snprintf(dstr, sizeof(dstr), "%04u-%02u-%02u", (unsigned)yy, (unsigned)mo, (unsigned)dy);
+
+    style %= MP_CLOCK_STYLE_COUNT;
+    if (style == 0u) {
+        /* 样式 1：极简大字 */
+        draw_simple_status(fb, st, dstr, k_wk_full[wk], false);
+        int tw = mp_gfx_width(&Inter_Clock_66, tstr);
+        int tx = (MP_FB_W - tw) / 2;
+        if (tx < 4) tx = 4;
+        mp_gfx_text(fb, &Inter_Clock_66, tx, 84, tstr);
+        if (!is_preview) {
+            draw_bottom_hint_str(fb, "[◀]换表盘   [▶]回壁纸   长按[▶]解锁");
+        }
+    } else if (style == 1u) {
+        /* 样式 2：壁纸悬浮卡 (保留底层壁纸) */
+        draw_wp_4000(fb, wp_img, wp_valid, mp_settings.active_wp_slot);
+        const int cx = 104, cy = 12, cw = 136, ch = 84;
+        rrect_fill(fb, cx + 3, cy + 3, cw, ch, 1);
+        rrect_fill(fb, cx, cy, cw, ch, 0);
+        rrect_frame(fb, cx, cy, cw, ch, 1);
+        rrect_frame(fb, cx + 1, cy + 1, cw - 2, ch - 2, 1);
+        rrect_fill(fb, cx + 4, cy + 4, cw - 8, 16, 1);
+        char hd[24], bp[12];
+        snprintf(hd, sizeof(hd), "%02u/%02u %s", (unsigned)mo, (unsigned)dy, k_wk_s[wk]);
+        snprintf(bp, sizeof(bp), "%u%%", (unsigned)st->battery);
+        mp_utf8_draw_px(fb, cx + 9, cy + 6, hd, 12, 86, 0);
+        mp_utf8_draw_px(fb, cx + cw - 34, cy + 7, bp, 10, 30, 0);
+        int tw = mp_gfx_width(&Inter_Num_26, tstr);
+        mp_gfx_text(fb, &Inter_Num_26, cx + (cw - tw) / 2, cy + 54, tstr);
+        dotted_hline(fb, cx + 8, cx + cw - 9, cy + 63);
+        mp_utf8_draw_px(fb, cx + 12, cy + 68, is_preview ? "壁纸透出悬浮样式" : "◀换表盘 ▶壁纸", 10, 118, 1);
+    } else if (style == 2u) {
+        /* 样式 3：复古电子表 (Casio 7-Seg) */
+        rrect_frame(fb, 4, 3, 242, 116, 1);
+        rrect_frame(fb, 6, 5, 238, 112, 1);
+        rrect_fill(fb, 10, 8, 230, 13, 1);
+        mp_utf8_draw_px(fb, 15, 10, "PAPERANG · QUARTZ", 10, 128, 0);
+        mp_utf8_draw_px(fb, 154, 10, "24H", 10, 26, 0);
+        char bat[16];
+        snprintf(bat, sizeof(bat), "BAT:%u%%", (unsigned)st->battery);
+        mp_utf8_draw_px(fb, 188, 10, bat, 10, 50, 0);
+
+        static const char *const k_wks[7] = {"MO", "TU", "WE", "TH", "FR", "SA", "SU"};
+        for (int i = 0; i < 7; i++) {
+            int wx = 15 + i * 32;
+            bool today = ((int)wk == i + 1);
+            if (today) rrect_fill(fb, wx - 2, 24, 24, 12, 1);
+            mp_utf8_draw_px(fb, wx + 3, 26, k_wks[i], 10, 20, today ? 0 : 1);
+        }
+        gfx_hline(fb, 10, 239, 38, 1);
+        draw_seg7_pair(fb, 16, 44, 24, 48, 5, 6, hh, 1);
+        rrect_fill(fb, 76, 55, 5, 5, 1);
+        rrect_fill(fb, 76, 76, 5, 5, 1);
+        draw_seg7_pair(fb, 87, 44, 24, 48, 5, 6, mi, 1);
+        dotted_hline(fb, 150, 234, 62);
+        char md[20];
+        snprintf(md, sizeof(md), "%02u-%02u %s", (unsigned)mo, (unsigned)dy, k_wk_en[wk]);
+        mp_utf8_draw_px(fb, 154, 47, md, 10, 82, 1);
+        mp_utf8_draw_px(fb, 156, 70, "E-INK LCD", 10, 78, 1);
+        if (!is_preview) {
+            mp_utf8_draw_px(fb, 15, 101, "◀MODE  ▶WALLPAPER  HOLD▶UNLOCK", 10, 224, 1);
+        }
+    } else if (style == 3u) {
+        /* 样式 4：国风书斋历 */
+        rrect_frame(fb, 4, 3, 242, 116, 1);
+        rrect_frame(fb, 7, 6, 236, 110, 1);
+        const int px = 13, py = 11, pw = 86, ph = 98;
+        rrect_frame(fb, px, py, pw, ph, 1);
+        rrect_fill(fb, px, py, pw, 19, 1);
+        gfx_rect(fb, px + 16, py + 4, 4, 4, 0);
+        gfx_rect(fb, px + pw - 20, py + 4, 4, 4, 0);
+        char mt[24];
+        snprintf(mt, sizeof(mt), "%s·%s", k_mon_cn[mo], k_wk_s[wk]);
+        int mtw = mp_utf8_width_px(mt, 12);
+        mp_utf8_draw_px(fb, px + (pw - mtw) / 2, py + 4, mt, 12, pw - 4, 0);
+        char dds[4];
+        snprintf(dds, sizeof(dds), "%02u", (unsigned)dy);
+        int dw = mp_gfx_width(&Inter_Clock_66, dds);
+        mp_gfx_text(fb, &Inter_Clock_66, px + (pw - dw) / 2, py + 74, dds);
+        dotted_hline(fb, px + 6, px + pw - 7, py + 80);
+        mp_utf8_draw_px(fb, px + 14, py + 84, "宜 · 静心阅读", 10, 70, 1);
+
+        const int rx = 108;
+        rrect_fill(fb, rx, 13, 34, 17, 1);
+        mp_utf8_draw_px(fb, rx + 5, 15, shichen_name(hh), 12, 30, 0);
+        char ystr[16];
+        snprintf(ystr, sizeof(ystr), "%04u年", (unsigned)yy);
+        mp_utf8_draw_px(fb, rx + 40, 16, ystr, 12, 50, 1);
+        mp_ui_battery(fb, 208, 15, st->battery, st->battery_valid, st->charging);
+        mp_gfx_text(fb, &Inter_Num_26, rx + 8, 63, tstr);
+        gfx_hline(fb, rx, 234, 71, 1);
+        mp_utf8_draw_px(fb, rx + 2, 76, "书山有路 · 开卷有益", 12, 130, 1);
+        if (!is_preview) {
+            mp_utf8_draw_px(fb, rx + 2, 95, "◀换样式 ▶壁纸 长按▶解锁", 10, 132, 1);
+        }
+    } else {
+        /* 样式 5：极客仪表盘 */
+        gfx_rect(fb, 0, 0, MP_FB_W, 15, 1);
+        mp_utf8_draw_px(fb, 6, 3, "E2.CHRONO // SYS_HUD", 10, 160, 0);
+        char bat[16];
+        snprintf(bat, sizeof(bat), "BAT:%u%%", (unsigned)st->battery);
+        mp_utf8_draw_px(fb, 190, 3, bat, 10, 56, 0);
+
+        const int bx = 7, by = 21, bw = 138, bh = 76;
+        rrect_frame(fb, bx, by, bw, bh, 1);
+        char loc[32];
+        snprintf(loc, sizeof(loc), "%04u.%02u.%02u %s", (unsigned)yy, (unsigned)mo, (unsigned)dy, k_wk_en[wk]);
+        mp_utf8_draw_px(fb, bx + 7, by + 4, loc, 10, 126, 1);
+        gfx_hline(fb, bx + 5, bx + bw - 6, by + 16, 1);
+        draw_seg7_pair(fb, bx + 12, by + 22, 20, 36, 4, 4, hh, 1);
+        rrect_fill(fb, bx + 64, by + 31, 4, 4, 1);
+        rrect_fill(fb, bx + 64, by + 45, 4, 4, 1);
+        draw_seg7_pair(fb, bx + 74, by + 22, 20, 36, 4, 4, mi, 1);
+        char fmeta[32];
+        snprintf(fmeta, sizeof(fmeta), "FONT:%uPX WP:%u/3",
+                 (unsigned)mp_settings.read_font_px, (unsigned)(mp_settings.active_wp_slot + 1u));
+        mp_utf8_draw_px(fb, bx + 7, by + 63, fmeta, 10, 126, 1);
+
+        int day_pct = (int)(((uint32_t)(hh * 60u + mi) * 100u) / 1440u);
+        char g1[20], g2[20], g3[20];
+        snprintf(g1, sizeof(g1), "DAY  %d%%", day_pct);
+        snprintf(g2, sizeof(g2), "PWR  %u%%", (unsigned)st->battery);
+        snprintf(g3, sizeof(g3), "READ %u%%", (unsigned)st->percent);
+        mp_utf8_draw_px(fb, 152, 21, g1, 10, 91, 1);
+        draw_seg_bar(fb, 152, 33, 91, 10, day_pct);
+        mp_utf8_draw_px(fb, 152, 47, g2, 10, 91, 1);
+        draw_seg_bar(fb, 152, 59, 91, 10, st->battery);
+        mp_utf8_draw_px(fb, 152, 73, g3, 10, 91, 1);
+        draw_seg_bar(fb, 152, 85, 91, 10, st->percent);
+
+        if (!is_preview) {
+            gfx_hline(fb, 0, MP_FB_W - 1, 102, 1);
+            mp_utf8_draw_px(fb, 10, 106, "[◀]STYLE  [▶]WALLPAPER  [HOLD▶]UNLOCK", 10, 232, 1);
+        }
+    }
+}
+
+void mp_custom_render_clock_setting(uint8_t *fb, const mp_ui_state_t *st,
+                                    const uint8_t *wp_img, bool wp_valid)
+{
+    uint8_t s = mp_custom.clock_preview_style % MP_CLOCK_STYLE_COUNT;
+    render_clock_face(fb, st, s, true, wp_img, wp_valid);
+    rrect_fill(fb, 4, 99, 242, 21, 0);
+    rrect_frame(fb, 4, 99, 242, 21, 1);
+    char info[64];
+    snprintf(info, sizeof(info), "样式%u/%u:%s%s ◀▶换 ○应用",
+             (unsigned)(s + 1u), (unsigned)MP_CLOCK_STYLE_COUNT,
+             k_clock_names[s], (mp_settings.clock_style == s) ? "[当前]" : "");
+    mp_utf8_draw_px(fb, 9, 104, info, 12, 232, 1);
+}
+
+void mp_custom_render_lock(uint8_t *fb, const mp_ui_state_t *st,
+                           const uint8_t *wp_img, bool wp_valid)
+{
+    if (mp_custom.lock_show_time) {
+        render_clock_face(fb, st, mp_settings.clock_style, false, wp_img, wp_valid);
+        return;
+    }
+    draw_wp_4000(fb, wp_img, wp_valid, mp_settings.active_wp_slot);
+}
+
+/* ================================================================== *
+ * 8. 安全只读探测：获取原厂槽信息 / 只读分片 / /sdcard/bk 目录列表
+ *    （绝不写入 Flash、绝不碰 NVS/Bootloader/phy_init）
+ * ================================================================== */
+int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
+                        uint8_t *resp, uint16_t resp_cap, uint16_t *resp_len)
+{
+    if (!resp || !resp_len || resp_cap < 8) return -1;
+    *resp_len = 0;
+
+#ifdef ESP_PLATFORM
+    if (op == 0x60u) {
+        /* 返回另一原厂 OTA 分区只读元数据：[0x60][0x00][addr u32 BE][size u32 BE][proj 16B] */
+        const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+        if (!other || resp_cap < 26u) {
+            resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+            return 0;
+        }
+        esp_app_desc_t desc;
+        memset(&desc, 0, sizeof(desc));
+        (void)esp_ota_get_partition_description(other, &desc);
+        resp[0] = op;
+        resp[1] = 0x00;
+        resp[2] = (uint8_t)(other->address >> 24);
+        resp[3] = (uint8_t)(other->address >> 16);
+        resp[4] = (uint8_t)(other->address >> 8);
+        resp[5] = (uint8_t)(other->address);
+        resp[6] = (uint8_t)(other->size >> 24);
+        resp[7] = (uint8_t)(other->size >> 16);
+        resp[8] = (uint8_t)(other->size >> 8);
+        resp[9] = (uint8_t)(other->size);
+        memcpy(resp + 10, desc.project_name, 16);
+        *resp_len = 26;
+        return 0;
+    }
+    if (op == 0x61u) {
+        /* 仅允许只读另一原厂 OTA 分区边界内数据：[off u32 BE][req_len u8 <= 200] */
+        if (len < 5u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+        uint32_t off = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+                       ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+        uint8_t rlen = data[4];
+        if (rlen > 200u) rlen = 200u;
+        const esp_partition_t *other = esp_ota_get_next_update_partition(NULL);
+        if (!other || off >= other->size || rlen == 0u ||
+            (uint32_t)rlen > other->size - off || (uint16_t)(rlen + 2u) > resp_cap) {
+            resp[0] = op; resp[1] = 0xFD; *resp_len = 2;
+            return 0;
+        }
+        if (esp_partition_read(other, off, resp + 2, rlen) != ESP_OK) {
+            resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+            return 0;
+        }
+        resp[0] = op;
+        resp[1] = 0x00;
+        *resp_len = (uint16_t)(2u + rlen);
+        return 0;
+    }
+#endif
+    if (op == 0x62u) {
+        /* 只读列出 /sdcard/bk 文件名清单（以 '\n' 分隔，最多 200 B） */
+        DIR *d = opendir("/sdcard/bk");
+        resp[0] = op;
+        if (!d) {
+            resp[1] = 0xFF;
+            *resp_len = 2;
+            return 0;
+        }
+        resp[1] = 0x00;
+        uint16_t pos = 2;
+        struct dirent *ent;
+        while ((ent = readdir(d)) != NULL) {
+            if (ent->d_name[0] == '.') continue;
+            size_t nl = strlen(ent->d_name);
+            if (pos + nl + 1u >= resp_cap || pos + nl + 1u > 200u) break;
+            memcpy(resp + pos, ent->d_name, nl);
+            pos = (uint16_t)(pos + nl);
+            resp[pos++] = '\n';
+        }
+        closedir(d);
+        *resp_len = pos;
+        return 0;
+    }
+    (void)data; (void)len;
+    return -1;
+}

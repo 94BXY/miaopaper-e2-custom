@@ -1,0 +1,43 @@
+name: Build Paperang E2 Custom Firmware (.bin)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "firmware/e2_e2s_mp/**"
+      - ".github/workflows/build_firmware.yml"
+
+jobs:
+  build-e2-bin:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build miaopaper_e2_e2s.bin (ESP32-S3 App-Only)
+        shell: bash
+        run: |
+          source /opt/esp/idf/export.sh
+          cd firmware/e2_e2s_mp
+          idf.py set-target esp32s3
+          idf.py build
+          BIN="build/miaopaper_e2_e2s.bin"
+          SIZE=$(stat -c%s "$BIN")
+          MAX=2031616
+          echo "Built $BIN: $SIZE bytes (limit: $MAX bytes)"
+          if [ "$SIZE" -gt "$MAX" ]; then
+            echo "ERROR: Firmware exceeds 0x1F0000 OTA slot limit!"
+            exit 1
+          fi
+          sha256sum "$BIN" | tee build/miaopaper_e2_e2s.bin.sha256
+
+      - name: Upload flashable .bin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: miaopaper-e2-custom-bin
+          path: |
+            firmware/e2_e2s_mp/build/miaopaper_e2_e2s.bin
+            firmware/e2_e2s_mp/build/miaopaper_e2_e2s.bin.sha256
+          retention-days: 30
