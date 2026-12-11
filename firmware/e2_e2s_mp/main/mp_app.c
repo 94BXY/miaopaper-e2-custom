@@ -5182,10 +5182,6 @@ void mp_app_tick(uint32_t now)
         page_commit();                /* 解锁提示超时，自动回到纯锁屏图 */
     }
 
-    if (mp_app_state.screen == MP_SCREEN_LOCK && mp_custom.lock_show_time &&
-        mp_custom.lock_time_until_ms) {
-        min_wait_until(&wait, now, mp_custom.lock_time_until_ms);
-    }
     if (mp_app_state.screen == MP_SCREEN_TIME_DONE &&
         mp_app_state.time_done_until_ms &&
         (int32_t)(now - mp_app_state.time_done_until_ms) >= 0) {
