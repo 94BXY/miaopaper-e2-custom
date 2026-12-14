@@ -1,4 +1,4 @@
-# Miaopaper E2 Custom Firmware & Android App
+# 喵喵机 E2 定制固件 | Miaopaper E2 Custom
 
 基于开源项目 [ZhengXieGang/Miaopaper_e2_e2s](https://github.com/ZhengXieGang/Miaopaper_e2_e2s)（GNU GPLv3）深度定制的 **喵喵机单词卡 E2（ESP32-S3 / 2.13" 250×122 墨水屏 / ES8311 扬声器 / 128 MB SD NAND）** 四合一离线固件与配套安卓 App。
 
