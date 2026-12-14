@@ -4,6 +4,8 @@
 
 保留原厂双系统安全机制：**只写入 `ota_1` 槽**，绝不破坏 Bootloader、分区表、NVS 与 `ota_0` 原厂系统，随时可在机身【设置】中一键切回原厂固件。
 
+![Miaopaper E2 Custom 界面预览](docs/images/custom_screens.png)
+
 ---
 
 ## 核心功能
@@ -56,7 +58,7 @@
 
 ## 刷机与无线升级
 
-1. 安装 `E2SFlash-custom.apk`（可在 GitHub Actions 产物中下载最新版 `.bin` 与 `.apk`）。
+1. 前往 [Releases 页面](https://github.com/94BXY/miaopaper-e2-custom/releases) 下载最新版 `E2SFlash-custom.apk` 与 `miaopaper_e2_e2s.bin`，并在安卓手机上安装 APK。
 2. **首次刷入（原厂系统）**：扫描并连接 `Paperang_E2`，选择 `miaopaper_e2_e2s.bin` 刷入即可。
 3. **后续原地升级（免复原原厂）**：在 E2 进入 **【设置】→ 蓝牙 → 开**，App 中重新扫描并连接 **`MPP_E2S`**，直接选择新版 `miaopaper_e2_e2s.bin` 即可无线 OTA 覆盖升级。
 
