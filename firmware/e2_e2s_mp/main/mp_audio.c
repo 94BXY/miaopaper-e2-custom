@@ -1,0 +1,597 @@
+/* mp_audio.c — Paperang E2 ES8311 + I2S + Speaker PA 音频驱动与播放器。 */
+#include "mp_audio.h"
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "driver/gpio.h"
+#include "driver/i2c_master.h"
+#include "driver/i2s_std.h"
+#include "esp_err.h"
+#include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
+#include "sdkconfig.h"
+#ifdef CONFIG_PM_ENABLE
+#include "esp_pm.h"
+#endif
+
+static const char *TAG = "mp_audio";
+
+/* 实机原厂固件 @0x42079ee6 / @0x3c1a1cc8 / @0x4207a19b 提取的精确硬件引脚 */
+#define MP_AUDIO_I2C_PORT    I2C_NUM_0
+#define MP_AUDIO_I2C_SDA     35
+#define MP_AUDIO_I2C_SCL     18
+#define MP_AUDIO_ES8311_ADDR 0x18
+
+#define MP_AUDIO_I2S_MCLK    GPIO_NUM_21
+#define MP_AUDIO_I2S_BCLK    GPIO_NUM_17
+#define MP_AUDIO_I2S_WS      GPIO_NUM_33
+#define MP_AUDIO_I2S_DOUT    GPIO_NUM_38
+#define MP_AUDIO_PA_GPIO     GPIO_NUM_37
+
+typedef enum {
+    AUD_CMD_NONE = 0,
+    AUD_CMD_STOP,
+    AUD_CMD_WAV,
+    AUD_CMD_MELODY,
+    AUD_CMD_CUE,
+} aud_cmd_t;
+
+static i2c_master_bus_handle_t s_i2c_bus;
+static bool s_i2c_owned;
+static i2c_master_dev_handle_t s_es_dev;
+static i2s_chan_handle_t s_tx_chan;
+static uint32_t s_cur_rate = 22050;
+static bool s_inited;
+static bool s_hw_ok;
+static bool s_tx_enabled;
+static volatile bool s_playing;
+static volatile bool s_abort;
+static uint8_t s_volume = 70;
+
+static SemaphoreHandle_t s_lock;
+static TaskHandle_t s_task;
+static aud_cmd_t s_req_cmd;
+static char s_req_path[128];
+static uint8_t s_req_track;
+static bool s_req_loop;
+
+#ifdef CONFIG_PM_ENABLE
+static esp_pm_lock_handle_t s_pm_lock;
+static bool s_pm_held;
+#endif
+
+static void pm_acquire(void)
+{
+#ifdef CONFIG_PM_ENABLE
+    if (!s_pm_lock) {
+        (void)esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "mp_aud", &s_pm_lock);
+    }
+    if (s_pm_lock && !s_pm_held) {
+        (void)esp_pm_lock_acquire(s_pm_lock);
+        s_pm_held = true;
+    }
+#endif
+}
+
+static void pm_release(void)
+{
+#ifdef CONFIG_PM_ENABLE
+    if (s_pm_lock && s_pm_held) {
+        (void)esp_pm_lock_release(s_pm_lock);
+        s_pm_held = false;
+    }
+#endif
+}
+
+static esp_err_t es_write(uint8_t reg, uint8_t val)
+{
+    if (!s_es_dev) return ESP_ERR_INVALID_STATE;
+    uint8_t buf[2] = { reg, val };
+    return i2c_master_transmit(s_es_dev, buf, 2, 100);
+}
+
+static uint8_t vol_to_reg(uint8_t vol)
+{
+    if (vol == 0) return 0x00;
+    if (vol > 100) vol = 100;
+    /* ES8311 reg 0x32: 0x00=-95.5dB, 0xBF=0dB; 常用舒适区 0x78..0xBA */
+    return (uint8_t)(0x70u + ((uint32_t)vol * (0xBAu - 0x70u)) / 100u);
+}
+
+static void pa_enable(bool on)
+{
+    gpio_set_level(MP_AUDIO_PA_GPIO, on ? 1 : 0);
+}
+
+static esp_err_t es8311_setup(void)
+{
+    static const uint8_t init_seq[][2] = {
+        { 0x45, 0x00 }, /* GP */
+        { 0x01, 0x3F }, /* CLK_MANAGER: MCLK from MCLK pin, all clocks on */
+        { 0x02, 0x00 }, /* CLK_MANAGER2: mult/div default (256*fs) */
+        { 0x03, 0x10 }, /* CLK_MANAGER3 */
+        { 0x16, 0x24 }, /* ADC */
+        { 0x04, 0x10 }, /* DAC OSR */
+        { 0x05, 0x00 }, /* CLK_MANAGER5 */
+        { 0x0B, 0x00 }, /* SYSTEM */
+        { 0x0C, 0x00 }, /* SYSTEM */
+        { 0x10, 0x1F }, /* SYSTEM */
+        { 0x11, 0x7F }, /* SYSTEM */
+        { 0x00, 0x80 }, /* RESET: CSM power on, slave mode */
+        { 0x09, 0x0C }, /* SDP_IN: 16-bit I2S standard */
+        { 0x0A, 0x0C }, /* SDP_OUT: 16-bit I2S standard */
+        { 0x0D, 0x01 }, /* SYSTEM: power up analog */
+        { 0x0E, 0x02 }, /* SYSTEM: enable analog PGA/DAC bias */
+        { 0x12, 0x00 }, /* SYSTEM: power up DAC */
+        { 0x13, 0x10 }, /* SYSTEM: enable output drive */
+        { 0x1B, 0x0A }, /* ADC */
+        { 0x1C, 0x6A }, /* ADC */
+        { 0x37, 0x08 }, /* DAC EQ bypass */
+        { 0x31, 0x00 }, /* DAC unmute */
+    };
+    for (size_t i = 0; i < sizeof(init_seq) / sizeof(init_seq[0]); i++) {
+        esp_err_t err = es_write(init_seq[i][0], init_seq[i][1]);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "es8311 reg 0x%02x failed: %d", init_seq[i][0], (int)err);
+            return err;
+        }
+    }
+    (void)es_write(0x32, vol_to_reg(s_volume));
+    return ESP_OK;
+}
+
+static bool i2s_set_rate(uint32_t rate)
+{
+    if (!s_tx_chan) return false;
+    if (rate < 8000) rate = 8000;
+    if (rate > 48000) rate = 48000;
+    if (rate == s_cur_rate && s_tx_enabled) return true;
+
+    if (s_tx_enabled) {
+        (void)i2s_channel_disable(s_tx_chan);
+        s_tx_enabled = false;
+    }
+    i2s_std_clk_config_t clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(rate);
+    clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    esp_err_t err = i2s_channel_reconfig_std_clock(s_tx_chan, &clk_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "i2s reconfig rate %u failed: %d", (unsigned)rate, (int)err);
+        return false;
+    }
+    s_cur_rate = rate;
+    return true;
+}
+
+static bool audio_start_output(uint32_t rate)
+{
+    if (!s_hw_ok || !s_tx_chan) return false;
+    pm_acquire();
+    if (!i2s_set_rate(rate)) {
+        pm_release();
+        return false;
+    }
+    if (!s_tx_enabled) {
+        if (i2s_channel_enable(s_tx_chan) != ESP_OK) {
+            pm_release();
+            return false;
+        }
+        s_tx_enabled = true;
+    }
+    (void)es_write(0x31, 0x00);
+    (void)es_write(0x32, vol_to_reg(s_volume));
+    vTaskDelay(pdMS_TO_TICKS(15));
+    pa_enable(true);
+    vTaskDelay(pdMS_TO_TICKS(15));
+    return true;
+}
+
+static void audio_stop_output(void)
+{
+    pa_enable(false);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    if (s_es_dev) {
+        (void)es_write(0x32, 0x00);
+        (void)es_write(0x31, 0x60); /* soft mute */
+    }
+    if (s_tx_chan && s_tx_enabled) {
+        (void)i2s_channel_disable(s_tx_chan);
+        s_tx_enabled = false;
+    }
+    pm_release();
+}
+
+/* 温和八音盒音符合成器（22050 Hz 立体声 16-bit PCM，无须外部音频文件即可直接试音） */
+typedef struct {
+    uint16_t freq_hz;
+    uint16_t dur_ms;
+} note_t;
+
+static void play_notes(const note_t *notes, size_t count, bool loop)
+{
+    const uint32_t sr = 22050;
+    if (!audio_start_output(sr)) return;
+
+    int16_t buf[512]; /* 256 stereo frames */
+    do {
+        for (size_t i = 0; i < count && !s_abort; i++) {
+            uint32_t total = (sr * notes[i].dur_ms) / 1000u;
+            float freq = (float)notes[i].freq_hz;
+            float phase = 0.0f;
+            float inc = (freq > 0.0f) ? (6.2831853f * freq / (float)sr) : 0.0f;
+            uint32_t done = 0;
+            while (done < total && !s_abort) {
+                uint32_t chunk = total - done;
+                if (chunk > 256) chunk = 256;
+                for (uint32_t j = 0; j < chunk; j++) {
+                    int16_t sample = 0;
+                    if (freq > 0.0f) {
+                        uint32_t pos = done + j;
+                        /* 柔和包络：10ms 起音 + 指数衰减，模拟清澈八音盒 */
+                        float env = 1.0f;
+                        if (pos < 220) {
+                            env = (float)pos / 220.0f;
+                        } else {
+                            float rem = 1.0f - (float)pos / (float)(total + 1u);
+                            env = rem * rem;
+                        }
+                        float s = sinf(phase) * 0.75f + sinf(phase * 2.0f) * 0.25f;
+                        sample = (int16_t)(s * env * 14000.0f);
+                        phase += inc;
+                        if (phase > 6.2831853f) phase -= 6.2831853f;
+                    }
+                    buf[j * 2]     = sample;
+                    buf[j * 2 + 1] = sample;
+                }
+                size_t written = 0;
+                (void)i2s_channel_write(s_tx_chan, buf, chunk * 4u, &written, pdMS_TO_TICKS(200));
+                done += chunk;
+            }
+        }
+    } while (loop && !s_abort);
+
+    audio_stop_output();
+}
+
+static void play_builtin_melody(uint8_t idx, bool loop)
+{
+    /* 4 首柔和经典旋律片段 */
+    static const note_t m0[] = { /* River Flows in You 风格 */
+        {880, 260}, {831, 260}, {880, 260}, {831, 260}, {880, 260}, {659, 260}, {880, 260}, {587, 520},
+        {440, 260}, {554, 260}, {659, 260}, {880, 520}, {740, 260}, {659, 260}, {587, 520}, {0, 300},
+    };
+    static const note_t m1[] = { /* Canon in D 风格 */
+        {740, 420}, {659, 420}, {587, 420}, {554, 420}, {494, 420}, {440, 420}, {494, 420}, {554, 420},
+        {587, 210}, {659, 210}, {740, 210}, {880, 210}, {740, 420}, {659, 420}, {587, 600}, {0, 280},
+    };
+    static const note_t m2[] = { /* Summer 轻快风格 */
+        {523, 240}, {659, 240}, {784, 240}, {659, 240}, {587, 360}, {523, 240}, {440, 480},
+        {523, 240}, {587, 240}, {659, 240}, {784, 360}, {880, 240}, {784, 480}, {0, 280},
+    };
+    static const note_t m3[] = { /* Rainy Lofi 舒缓和弦分解 */
+        {392, 380}, {494, 380}, {587, 380}, {740, 520}, {659, 380}, {587, 380}, {494, 520},
+        {330, 380}, {440, 380}, {523, 380}, {659, 520}, {587, 380}, {494, 600}, {0, 320},
+    };
+    switch (idx & 3u) {
+    case 0: play_notes(m0, sizeof(m0) / sizeof(m0[0]), loop); break;
+    case 1: play_notes(m1, sizeof(m1) / sizeof(m1[0]), loop); break;
+    case 2: play_notes(m2, sizeof(m2) / sizeof(m2[0]), loop); break;
+    default: play_notes(m3, sizeof(m3) / sizeof(m3[0]), loop); break;
+    }
+}
+
+static void play_word_cue(void)
+{
+    static const note_t cue[] = {
+        {659, 90}, {880, 140},
+    };
+    play_notes(cue, 2, false);
+}
+
+static uint32_t rd_le32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t rd_le16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static bool play_wav_file(const char *path, bool loop)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+
+    uint8_t hdr[12];
+    if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+        fclose(fp);
+        return false;
+    }
+
+    uint16_t channels = 1, bits = 16;
+    uint32_t rate = 16000, data_off = 0, data_len = 0;
+    while (!feof(fp)) {
+        uint8_t ck[8];
+        if (fread(ck, 1, 8, fp) != 8) break;
+        uint32_t cksz = rd_le32(ck + 4);
+        if (memcmp(ck, "fmt ", 4) == 0 && cksz >= 16) {
+            uint8_t fmt[16];
+            if (fread(fmt, 1, 16, fp) != 16) break;
+            channels = rd_le16(fmt + 2);
+            rate     = rd_le32(fmt + 4);
+            bits     = rd_le16(fmt + 14);
+            if (cksz > 16) fseek(fp, (long)(cksz - 16), SEEK_CUR);
+        } else if (memcmp(ck, "data", 4) == 0) {
+            data_off = (uint32_t)ftell(fp);
+            data_len = cksz;
+            break;
+        } else {
+            fseek(fp, (long)(cksz + (cksz & 1u)), SEEK_CUR);
+        }
+    }
+
+    if (data_off == 0 || data_len == 0 || bits != 16 || (channels != 1 && channels != 2)) {
+        fclose(fp);
+        return false;
+    }
+
+    if (!audio_start_output(rate)) {
+        fclose(fp);
+        return false;
+    }
+
+    int16_t in_buf[512];
+    int16_t out_buf[512];
+    do {
+        fseek(fp, (long)data_off, SEEK_SET);
+        uint32_t rem = data_len;
+        while (rem > 0 && !s_abort) {
+            uint32_t want = (channels == 1) ? 512u : 1024u;
+            if (want > rem) want = rem;
+            size_t got = fread(in_buf, 1, want, fp);
+            if (got == 0) break;
+            rem -= (uint32_t)got;
+
+            size_t written = 0;
+            if (channels == 2) {
+                (void)i2s_channel_write(s_tx_chan, in_buf, got, &written, pdMS_TO_TICKS(200));
+            } else {
+                size_t samples = got / 2u;
+                for (size_t i = 0; i < samples; i++) {
+                    out_buf[i * 2]     = in_buf[i];
+                    out_buf[i * 2 + 1] = in_buf[i];
+                }
+                (void)i2s_channel_write(s_tx_chan, out_buf, samples * 4u, &written, pdMS_TO_TICKS(200));
+            }
+        }
+    } while (loop && !s_abort);
+
+    audio_stop_output();
+    fclose(fp);
+    return true;
+}
+
+static void mp_audio_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        aud_cmd_t cmd = AUD_CMD_NONE;
+        char path[128] = {0};
+        uint8_t track = 0;
+        bool loop = false;
+
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        cmd = s_req_cmd;
+        s_req_cmd = AUD_CMD_NONE;
+        snprintf(path, sizeof(path), "%s", s_req_path);
+        track = s_req_track;
+        loop = s_req_loop;
+        s_abort = false;
+        xSemaphoreGive(s_lock);
+
+        if (cmd == AUD_CMD_STOP || cmd == AUD_CMD_NONE) {
+            s_playing = false;
+            continue;
+        }
+
+        s_playing = true;
+        if (cmd == AUD_CMD_WAV) {
+            if (!play_wav_file(path, loop) && !s_abort) {
+                play_word_cue();
+            }
+        } else if (cmd == AUD_CMD_MELODY) {
+            play_builtin_melody(track, loop);
+        } else if (cmd == AUD_CMD_CUE) {
+            if (path[0] == '\0' || !play_wav_file(path, false)) {
+                play_word_cue();
+            }
+        }
+        s_playing = false;
+    }
+}
+
+bool mp_audio_init(void)
+{
+    if (s_inited) return s_hw_ok;
+    s_inited = true;
+
+    s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) return false;
+
+    /* 1) Speaker PA_EN (GPIO37): 默认拉低防爆音与省电 */
+    gpio_config_t pa_cfg = {
+        .pin_bit_mask = (1ULL << MP_AUDIO_PA_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    (void)gpio_config(&pa_cfg);
+    pa_enable(false);
+
+    /* 2) I2C0 (SDA=35, SCL=18): 若背光已建总线则复用，否则新建 */
+    esp_err_t err = i2c_master_get_bus_handle(MP_AUDIO_I2C_PORT, &s_i2c_bus);
+    if (err != ESP_OK || !s_i2c_bus) {
+        i2c_master_bus_config_t bus_cfg = {
+            .i2c_port = MP_AUDIO_I2C_PORT,
+            .sda_io_num = MP_AUDIO_I2C_SDA,
+            .scl_io_num = MP_AUDIO_I2C_SCL,
+            .clk_source = I2C_CLK_SRC_DEFAULT,
+            .glitch_ignore_cnt = 7,
+            .flags.enable_internal_pullup = true,
+        };
+        err = i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "i2c bus init failed: %d", (int)err);
+            return false;
+        }
+        s_i2c_owned = true;
+    }
+
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = MP_AUDIO_ES8311_ADDR,
+        .scl_speed_hz = 100000,
+    };
+    err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_es_dev);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "es8311 add dev failed: %d", (int)err);
+        return false;
+    }
+
+    /* 3) I2S0 (MCLK=21, BCLK=17, WS=33, DOUT=38) */
+    i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    chan_cfg.auto_clear = true;
+    err = i2s_new_channel(&chan_cfg, &s_tx_chan, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "i2s_new_channel failed: %d", (int)err);
+        return false;
+    }
+    i2s_std_config_t std_cfg = {
+        .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(22050),
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+        .gpio_cfg = {
+            .mclk = MP_AUDIO_I2S_MCLK,
+            .bclk = MP_AUDIO_I2S_BCLK,
+            .ws   = MP_AUDIO_I2S_WS,
+            .dout = MP_AUDIO_I2S_DOUT,
+            .din  = I2S_GPIO_UNUSED,
+            .invert_flags = { .mclk_inv = false, .bclk_inv = false, .ws_inv = false },
+        },
+    };
+    std_cfg.clk_cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;
+    err = i2s_channel_init_std_mode(s_tx_chan, &std_cfg);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "i2s_channel_init_std_mode failed: %d", (int)err);
+        return false;
+    }
+    s_cur_rate = 22050;
+
+    /* 4) ES8311 寄存器初始化 */
+    err = es8311_setup();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "es8311 not responding on 0x18");
+        return false;
+    }
+    (void)es_write(0x32, 0x00);
+    (void)es_write(0x31, 0x60);
+
+    if (xTaskCreate(mp_audio_task, "mp_audio", 4096, NULL, 4, &s_task) != pdPASS) {
+        ESP_LOGW(TAG, "create mp_audio task failed");
+        return false;
+    }
+
+    s_hw_ok = true;
+    ESP_LOGI(TAG, "ES8311 + I2S + PA(GPIO37) ready");
+    return true;
+}
+
+static void dispatch_cmd(aud_cmd_t cmd, const char *path, uint8_t track, bool loop)
+{
+    if (!mp_audio_init() || !s_task) return;
+    s_abort = true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_req_cmd = cmd;
+    if (path) {
+        snprintf(s_req_path, sizeof(s_req_path), "%s", path);
+    } else {
+        s_req_path[0] = '\0';
+    }
+    s_req_track = track;
+    s_req_loop = loop;
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
+}
+
+bool mp_audio_play_wav(const char *path, bool loop)
+{
+    if (!path || !path[0]) return false;
+    dispatch_cmd(AUD_CMD_WAV, path, 0, loop);
+    return s_hw_ok;
+}
+
+bool mp_audio_play_melody(uint8_t track_idx, bool loop)
+{
+    dispatch_cmd(AUD_CMD_MELODY, NULL, track_idx, loop);
+    return s_hw_ok;
+}
+
+void mp_audio_play_word(const char *word)
+{
+    char path[128] = {0};
+    if (word && word[0]) {
+        char low[48];
+        size_t j = 0;
+        for (size_t i = 0; word[i] && j + 1 < sizeof(low); i++) {
+            unsigned char c = (unsigned char)word[i];
+            if (isalnum(c)) low[j++] = (char)tolower(c);
+        }
+        low[j] = '\0';
+        if (low[0]) {
+            snprintf(path, sizeof(path), "/sdcard/vocab_audio/%s.wav", low);
+        }
+    }
+    dispatch_cmd(AUD_CMD_CUE, path, 0, false);
+}
+
+void mp_audio_stop(void)
+{
+    if (!s_inited || !s_task) return;
+    s_abort = true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_req_cmd = AUD_CMD_STOP;
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
+}
+
+void mp_audio_set_volume(uint8_t vol_0_100)
+{
+    if (vol_0_100 > 100) vol_0_100 = 100;
+    s_volume = vol_0_100;
+    if (s_hw_ok && s_es_dev && s_playing) {
+        (void)es_write(0x32, vol_to_reg(s_volume));
+    }
+}
+
+bool mp_audio_is_playing(void)
+{
+    return s_playing;
+}
+
+void mp_audio_shutdown(void)
+{
+    if (!s_inited) return;
+    s_abort = true;
+    vTaskDelay(pdMS_TO_TICKS(30));
+    audio_stop_output();
+    if (s_i2c_owned && s_i2c_bus) {
+        (void)s_i2c_owned;
+    }
+}

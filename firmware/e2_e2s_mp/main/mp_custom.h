@@ -65,6 +65,7 @@ bool mp_custom_vocab_start(uint8_t book_sel);
 void mp_custom_vocab_commit_next(void);
 uint8_t mp_custom_vocab_wrong_count(void);
 uint8_t mp_custom_vocab_book_count(void);
+const char *mp_custom_vocab_current_word(void);
 
 /* 音乐曲目信息 */
 uint8_t mp_custom_music_count(void);

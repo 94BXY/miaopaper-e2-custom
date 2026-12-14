@@ -47,6 +47,7 @@
 #include "board.h"
 #include "display.h"
 #include "input.h"
+#include "mp_audio.h"
 #include "mp_backlight.h"
 #include "mp_clock_hw.h"
 #include "mp_custom.h"
@@ -3396,8 +3397,10 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 mp_custom.vocab_sub_page = 0;
                 page_commit();
             } else {
-                /* 短按胶囊键：朗读发音入口（待接入 ES8311 I2S 引脚后出声） */
+                /* 短按胶囊键：通过 ES8311 + I2S + PA(GPIO37) 真机发音 */
                 ESP_LOGI(TAG, "vocab pronounce trigger");
+                mp_audio_set_volume(mp_custom.music_volume);
+                mp_audio_play_word(mp_custom_vocab_current_word());
             }
         } else if (key == MP_KEY_OK) {
             if (is_long) {
@@ -3467,6 +3470,8 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
         } else if (key == MP_KEY_OK) {
             mp_custom.music_idx = mp_custom.music_sel;
             mp_custom.music_playing = 1;
+            mp_audio_set_volume(mp_custom.music_volume);
+            mp_audio_play_melody(mp_custom.music_idx, true);
             go_screen(MP_SCREEN_MUSIC_PLAY, 0);
         } else if (key == MP_KEY_CANCEL || key == MP_KEY_MENU) {
             go_screen(MP_SCREEN_HOME, 0);
@@ -3478,17 +3483,32 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
         uint8_t n = mp_custom_music_count();
         if (key == MP_KEY_LEFT) {
             if (mp_custom.music_volume >= 10u) mp_custom.music_volume -= 10u;
+            mp_audio_set_volume(mp_custom.music_volume);
             page_commit();
         } else if (key == MP_KEY_RIGHT) {
             if (mp_custom.music_volume <= 90u) mp_custom.music_volume += 10u;
+            mp_audio_set_volume(mp_custom.music_volume);
             page_commit();
         } else if (key == MP_KEY_OK) {
-            if (is_long) mp_custom.music_mode = (uint8_t)((mp_custom.music_mode + 1u) % 3u);
-            else mp_custom.music_playing = mp_custom.music_playing ? 0u : 1u;
+            if (is_long) {
+                mp_custom.music_mode = (uint8_t)((mp_custom.music_mode + 1u) % 3u);
+            } else {
+                mp_custom.music_playing = mp_custom.music_playing ? 0u : 1u;
+                if (mp_custom.music_playing) {
+                    mp_audio_set_volume(mp_custom.music_volume);
+                    mp_audio_play_melody(mp_custom.music_idx, true);
+                } else {
+                    mp_audio_stop();
+                }
+            }
             page_commit();
         } else if (key == MP_KEY_CANCEL) {
             mp_custom.music_idx = (uint8_t)((mp_custom.music_idx + (is_long ? (n - 1u) : 1u)) % n);
             mp_custom.music_sel = mp_custom.music_idx;
+            if (mp_custom.music_playing) {
+                mp_audio_set_volume(mp_custom.music_volume);
+                mp_audio_play_melody(mp_custom.music_idx, true);
+            }
             page_commit();
         } else if (key == MP_KEY_MENU) {
             go_screen(MP_SCREEN_MUSIC_LIST, 0);
@@ -4917,6 +4937,7 @@ static void __attribute__((noreturn)) low_batt_shutdown(void)
     }
 
     display_sleep();
+    mp_audio_shutdown();
     mp_backlight_deep_sleep();
     storage_unmount();
     sleep_hold_power_pins();
@@ -5054,7 +5075,8 @@ static void lock_deep_sleep_enter(void)
     mp_ble_shutdown();
     display_sleep();
     if (mp_app_state.has_backlight) {
-        mp_backlight_deep_sleep();
+        mp_audio_shutdown();
+    mp_backlight_deep_sleep();
     }
     storage_unmount();
     sleep_hold_power_pins();

@@ -369,6 +369,14 @@ uint8_t mp_custom_vocab_book_count(void)
     return VOCAB_BOOK_COUNT;
 }
 
+const char *mp_custom_vocab_current_word(void)
+{
+    if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) return "";
+    uint8_t wi = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
+    if (wi >= VOCAB_TOTAL_WORDS) return "";
+    return k_vocab_words[wi].word;
+}
+
 uint8_t mp_custom_vocab_wrong_count(void)
 {
     uint8_t cnt = 0;

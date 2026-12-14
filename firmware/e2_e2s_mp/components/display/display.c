@@ -86,7 +86,7 @@ static void plan_refresh(refresh_plan_t *p)
 {
     const bool has_frame = s_stats.frames > 0;
     const bool baseline = s_stats.baseline_valid;
-    const bool non_boe = s_stats.family != 1;
+    const bool non_boe = (s_stats.family != 1 && s_stats.family != 3);
     const bool gc_pending = s_stats.gc_pending;
     const bool force = s_force_full;
 

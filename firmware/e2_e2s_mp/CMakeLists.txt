@@ -5,7 +5,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # 统一固件版本号单一真源（自动写入 esp_app_desc_t.version，与关于页/BLE OTA/E2SFlash 保持一致）。
-set(PROJECT_VER "1.4.2-custom")
+set(PROJECT_VER "1.5.0-custom")
 
 # Miaopaper uses a 1.0 s long-press; the shared input component defaults to
 # 800 ms. Keep the frozen default overridable.

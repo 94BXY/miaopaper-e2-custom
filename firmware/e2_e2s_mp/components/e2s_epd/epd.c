@@ -71,6 +71,8 @@ static int s_temp = -1000;
 static int s_stage;
 static int s_pad47 = -1;     /* 复位后 GPIO47 电平: 原厂用它分族 */
 static int s_family;         /* 1=BOE, 3=OED, 0=GD/unknown */
+static int s_oed_baseline;   /* OED 全刷基线有效标志（深睡/复位后清零） */
+static int s_oed_part_flip;  /* OED 局刷奇偶相位（0=part 0, 1=part 1，交替交换 0x22/0x23） */
 static uint32_t s_partial_n, s_partial_ms, s_partial_total;
 static uint32_t s_full_n, s_full_ms;
 #ifdef ESP_PLATFORM
@@ -396,6 +398,58 @@ static int oed_full_refresh(const uint8_t *fb)
     }
     EPD_CHECK(wcmd(0x41)); EPD_CHECK(wdata_byte(0x07));
     s_stage = 6;
+    if (s_draw_err == 0) {
+        s_oed_baseline = 1;
+        s_oed_part_flip = 0;
+    }
+    return s_draw_err;
+}
+
+/* OED "OED is part 0 / part 1" 快速局刷（对齐原厂 E2 固件 @0x4202422b..0x42024364）：
+ *   不发硬件复位、不黑闪，仅写入 0x50 0xD7 与 5 张短波形局刷 LUT（奇偶交替交换 0x22/0x23），
+ *   写 0x13 帧后触发 0x17 0xA5，耗时约 ~250-350 ms，连续局刷满 10 帧由 display 层自动合并全刷清残影。 */
+static int oed_partial_refresh(const uint8_t *fb)
+{
+    const int n = EPD_W * ((EPD_H + 7) / 8);
+
+    wait_level(1, 1500, "op0");
+    EPD_CHECK(wcmd(0x50)); EPD_CHECK(wdata_byte(0xd7));
+    EPD_CHECK(write_lut56(0x20, s_oed_part_lut20));
+    EPD_CHECK(write_lut56(0x21, s_oed_part_lut21));
+    EPD_CHECK(write_lut56(0x24, s_oed_part_lut24));
+    if (s_oed_part_flip == 0) {
+        EPD_CHECK(write_lut56(0x22, s_oed_part_lut22_a));
+        EPD_CHECK(write_lut56(0x23, s_oed_part_lut23_b));
+        s_oed_part_flip = 1;
+    } else {
+        EPD_CHECK(write_lut56(0x22, s_oed_part_lut23_b));
+        EPD_CHECK(write_lut56(0x23, s_oed_part_lut22_a));
+        s_oed_part_flip = 0;
+    }
+    s_stage = 3;
+
+    wait_level(1, 1500, "op1");
+    EPD_CHECK(wcmd(0x13));
+    EPD_CHECK(wdata(fb, n));
+    s_written += (uint32_t)n;
+    wait_level(1, 1500, "op2");
+
+    EPD_CHECK(wcmd(0x17)); EPD_CHECK(wdata_byte(0xa5));
+    s_stage = 4;
+
+    int started = (wait_level(0, 300, "op3") == 0);
+    EPD_CHECK(wcmd(0x41)); EPD_CHECK(wdata_byte(0x07));
+    s_stage = 5;
+
+    int saw_busy = started;
+    int timed_out = 0;
+    wait_oed_idle_ms(3000, "op4", &saw_busy, &timed_out);
+    if (!started && !saw_busy) {
+        ESP_LOGW(TAG, "op4: no BUSY low observed; fallback settle 350ms");
+        vTaskDelay(pdMS_TO_TICKS(350));
+    }
+    EPD_CHECK(wcmd(0x41)); EPD_CHECK(wdata_byte(0x07));
+    s_stage = 6;
     return s_draw_err;
 }
 
@@ -571,7 +625,8 @@ int epd_draw_ex(const uint8_t *img, int full)
     build_fb(img, fb);
 
     s_draw_err = 0;               /* 本轮刷新的错误累计从 0 开始 */
-    int did_full = full || s_family != 1;
+    int did_full = full || (s_family != 1 && s_family != 3) ||
+                   (s_family == 3 && !s_oed_baseline);
     int64_t t_draw = esp_timer_get_time();
     int err;
     if (did_full) {
@@ -580,7 +635,10 @@ int epd_draw_ex(const uint8_t *img, int full)
         else
             err = oed_full_refresh(fb);
     } else {
-        err = boe_partial(fb);
+        if (s_family == 1)
+            err = boe_partial(fb);
+        else
+            err = oed_partial_refresh(fb);
     }
     if (err == 0)
         err = s_draw_err;
@@ -645,6 +703,8 @@ void epd_deep_sleep(void)
     s_spi = NULL;
     (void)spi_bus_free(SPI3_HOST);
     s_init_ok = 0;
+    s_oed_baseline = 0;
+    s_oed_part_flip = 0;
 
     static const gpio_num_t epd_pins[] = {
         (gpio_num_t)EPD_PIN_CS,   (gpio_num_t)EPD_PIN_DC,
