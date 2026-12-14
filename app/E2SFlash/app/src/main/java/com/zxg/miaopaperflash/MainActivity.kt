@@ -721,8 +721,29 @@ class MainActivity : ComponentActivity() {
             main.post { stockProbeSummary.value = summary }
             if (dumpBin && res.stockFirmware != null) {
                 val outName = "stock_e2_dump_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())}.bin"
-                val outFile = File(cacheDir, outName)
+                val shareDir = File(cacheDir, "shared_logs").apply { mkdirs() }
+                val outFile = File(shareDir, outName)
                 outFile.writeBytes(res.stockFirmware)
+
+                // 同时写入系统「下载 (Download)」公共目录，确保文件管理里一定能找到
+                var savedToDownloads = false
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val cv = android.content.ContentValues().apply {
+                            put(android.provider.MediaStore.Downloads.DISPLAY_NAME, outName)
+                            put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                            put(android.provider.MediaStore.Downloads.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                        }
+                        val dlUri = contentResolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                        if (dlUri != null) {
+                            contentResolver.openOutputStream(dlUri)?.use { it.write(res.stockFirmware) }
+                            savedToDownloads = true
+                        }
+                    }
+                } catch (e: Exception) {
+                    AppLog.w("PROBE", "写入 Download 失败", e)
+                }
+
                 main.post {
                     try {
                         val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", outFile)
@@ -735,12 +756,14 @@ class MainActivity : ComponentActivity() {
                         }
                         startActivity(Intent.createChooser(share, "保存或分享原厂固件 $outName"))
                     } catch (e: RuntimeException) {
-                        AppLog.w("PROBE", "分享导出文件失败", e)
+                        AppLog.e("PROBE", "分享导出文件失败", e)
+                        Toast.makeText(this@MainActivity, "拉起分享失败: ${e.message}", Toast.LENGTH_LONG).show()
                     }
                 }
+                val locTip = if (savedToDownloads) "已保存到手机「下载/Download/$outName」，并弹出分享窗口！" else "已弹出分享窗口 ($outName)！"
                 UiState(
                     title = "原厂固件已导出 (${res.stockFirmware.size / 1024} KB)",
-                    detail = "已弹出保存/分享窗口 ($outName)，发给电脑即可提取 ES8311 音频引脚！",
+                    detail = locTip,
                     tone = Tone.SUCCESS,
                 )
             } else {
