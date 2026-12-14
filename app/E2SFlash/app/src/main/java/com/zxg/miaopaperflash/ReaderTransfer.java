@@ -405,7 +405,8 @@ final class ReaderTransfer {
             }
 
             int total = data.length;
-            int chunkMax = Math.max(16, Math.min(200, s.mtu - 6));
+            int chunkMax = Math.max(16, Math.min(241, s.mtu - 6));
+            int windowBytes = 8192;
             int sent = 0;
             int acked = 0;
             int seq = 0;
@@ -416,13 +417,24 @@ final class ReaderTransfer {
                 if (Thread.currentThread().isInterrupted()) {
                     throw new InterruptedIOException("已取消");
                 }
-                while (sent - acked >= 4096) {
+                // 先异步排干已到达的流控 ACK，避免窗口满时白等一轮往返
+                while (true) {
+                    byte[] a = s.pollNotify(OP_SD_FILE_DATA);
+                    if (a == null) break;
+                    if (a.length >= 6 && (a[1] & 0xFF) == ST_OK) {
+                        int w = ((a[2] & 0xFF) << 24) | ((a[3] & 0xFF) << 16) |
+                                ((a[4] & 0xFF) << 8) | (a[5] & 0xFF);
+                        if (w > acked) acked = w;
+                    }
+                }
+                while (sent - acked >= windowBytes) {
                     byte[] a = s.awaitNotify(OP_SD_FILE_DATA, 8_000);
                     if (a == null || a.length < 6 || (a[1] & 0xFF) != ST_OK) {
                         throw new IOException("传输流控超时 written=" + acked + "/" + total);
                     }
-                    acked = ((a[2] & 0xFF) << 24) | ((a[3] & 0xFF) << 16) |
+                    int w = ((a[2] & 0xFF) << 24) | ((a[3] & 0xFF) << 16) |
                             ((a[4] & 0xFF) << 8) | (a[5] & 0xFF);
+                    if (w > acked) acked = w;
                 }
                 int take = Math.min(chunkMax, total - sent);
                 byte[] pkt = new byte[3 + take];

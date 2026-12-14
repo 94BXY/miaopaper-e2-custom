@@ -81,7 +81,7 @@ internal object TransferMedia {
     const val LOCK_VISIBLE_H = 122
     const val LOCK_TOTAL_H = 128
     const val LOCK_Y_OFFSET = 6
-    const val MAX_BOOK_BYTES = 7 * 1024 * 1024
+    const val MAX_BOOK_BYTES = 15 * 1024 * 1024
     const val MIN_ZOOM = 0.25f
     const val MAX_ZOOM = 6.0f
 
@@ -110,7 +110,7 @@ internal object TransferMedia {
         if (detected == "ASCII") {
             val normalized = normalizeLineEndingsAscii(raw)
             if (normalized.size > MAX_BOOK_BYTES) {
-                throw IOException("电子书超过 7 MB 上限")
+                throw IOException("电子书超过 15 MB 上限")
             }
             return PreparedBook(
                 fileName = fileName,

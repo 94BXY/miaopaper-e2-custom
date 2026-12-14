@@ -322,13 +322,90 @@ static uint16_t rd_le16(const uint8_t *p)
     return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
 }
 
+static const int8_t k_ima_idx_tbl[16] = {
+    -1, -1, -1, -1, 2, 4, 6, 8,
+    -1, -1, -1, -1, 2, 4, 6, 8
+};
+
+static const int16_t k_ima_step_tbl[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+    19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+    130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+    876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+    2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+};
+
+static inline int16_t ima_decode_nibble(uint8_t nibble, int32_t *pred, int32_t *idx)
+{
+    int32_t step = k_ima_step_tbl[*idx];
+    int32_t diff = step >> 3;
+    if (nibble & 1) diff += step >> 2;
+    if (nibble & 2) diff += step >> 1;
+    if (nibble & 4) diff += step;
+    if (nibble & 8) *pred -= diff;
+    else            *pred += diff;
+    if (*pred > 32767)  *pred = 32767;
+    if (*pred < -32768) *pred = -32768;
+    *idx += k_ima_idx_tbl[nibble & 15];
+    if (*idx < 0)  *idx = 0;
+    if (*idx > 88) *idx = 88;
+    return (int16_t)(*pred);
+}
+
+static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop)
+{
+    uint32_t rate = rd_le32(hdr + 4);
+    if (rate < 8000 || rate > 48000) rate = 16000;
+    if (!audio_start_output(rate)) {
+        fclose(fp);
+        return false;
+    }
+    uint8_t in_buf[256];
+    int16_t out_buf[1024]; /* 512 stereo frames */
+    do {
+        fseek(fp, 16, SEEK_SET);
+        int32_t pred = 0, idx = 0;
+        while (!s_abort) {
+            size_t got = fread(in_buf, 1, sizeof(in_buf), fp);
+            if (got == 0) break;
+            size_t oi = 0;
+            for (size_t i = 0; i < got; i++) {
+                uint8_t b = in_buf[i];
+                int16_t s0 = ima_decode_nibble((uint8_t)(b & 0x0Fu), &pred, &idx);
+                int16_t s1 = ima_decode_nibble((uint8_t)((b >> 4) & 0x0Fu), &pred, &idx);
+                out_buf[oi++] = s0;
+                out_buf[oi++] = s0;
+                out_buf[oi++] = s1;
+                out_buf[oi++] = s1;
+            }
+            size_t written = 0;
+            (void)i2s_channel_write(s_tx_chan, out_buf, oi * 2u, &written, pdMS_TO_TICKS(200));
+        }
+    } while (loop && !s_abort);
+    audio_stop_output();
+    fclose(fp);
+    return true;
+}
+
 static bool play_wav_file(const char *path, bool loop)
 {
     FILE *fp = fopen(path, "rb");
     if (!fp) return false;
 
-    uint8_t hdr[12];
-    if (fread(hdr, 1, 12, fp) != 12 || memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
+    uint8_t hdr[16];
+    if (fread(hdr, 1, 16, fp) != 16) {
+        fclose(fp);
+        return false;
+    }
+    if (memcmp(hdr, "IMA4", 4) == 0) {
+        return play_ima4_file(fp, hdr, loop);
+    }
+    fseek(fp, 12, SEEK_SET);
+    if (memcmp(hdr, "RIFF", 4) != 0 || memcmp(hdr + 8, "WAVE", 4) != 0) {
         fclose(fp);
         return false;
     }

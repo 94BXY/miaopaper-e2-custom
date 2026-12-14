@@ -916,10 +916,10 @@ class MainActivity : ComponentActivity() {
                     }
                     Quad(ReaderTransfer.DIR_VOCAB, safeName, raw, "上传词书")
                 } else {
-                    stage("转码音频为 16kHz WAV…", origName)
-                    val wav = AudioConverter.toMono16kWav(applicationContext, uri)
+                    stage("压缩音频为 4:1 高速格式…", origName)
+                    val ima = AudioConverter.toMono16kIma(applicationContext, uri)
                     val base = origName.substringBeforeLast('.')
-                    Quad(ReaderTransfer.DIR_MUSIC, "$base.wav", wav, "上传音乐")
+                    Quad(ReaderTransfer.DIR_MUSIC, "$base.ima", ima, "高速上传音乐")
                 }
                 ReaderTransfer.uploadCustomFile(
                     applicationContext,

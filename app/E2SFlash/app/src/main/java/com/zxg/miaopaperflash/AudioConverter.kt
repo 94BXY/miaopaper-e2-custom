@@ -17,6 +17,85 @@ object AudioConverter {
 
     private const val TARGET_RATE = 16000
 
+    private val IMA_IDX_TBL = intArrayOf(
+        -1, -1, -1, -1, 2, 4, 6, 8,
+        -1, -1, -1, -1, 2, 4, 6, 8
+    )
+
+    private val IMA_STEP_TBL = intArrayOf(
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
+        19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+        50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+        337, 371, 408, 449, 494, 544, 598, 658, 724, 796,
+        876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+        5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899,
+        15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+    )
+
+    /** 解码并压缩为 4:1 IMA-ADPCM (.ima，16kHz 单声道，仅 8 KB/秒 = 每分钟 480 KB)。 */
+    fun toMono16kIma(context: Context, uri: Uri): ByteArray {
+        val wav = toMono16kWav(context, uri)
+        val pcmLen = wav.size - 44
+        val samples = pcmLen / 2
+        val bb = ByteBuffer.wrap(wav, 44, pcmLen).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteBuffer.allocate(16 + (samples + 1) / 2).order(ByteOrder.LITTLE_ENDIAN)
+        out.put("IMA4".toByteArray(Charsets.US_ASCII))
+        out.putInt(TARGET_RATE)
+        out.putInt(samples)
+        out.putInt(0)
+
+        var pred = 0
+        var idx = 0
+        var loNibble = 0
+        var hasLo = false
+
+        for (i in 0 until samples) {
+            val sample = bb.short.toInt()
+            val step = IMA_STEP_TBL[idx]
+            var diff = sample - pred
+            var nibble = 0
+            if (diff < 0) {
+                nibble = 8
+                diff = -diff
+            }
+            var vpdiff = step shr 3
+            if (diff >= step) {
+                nibble = nibble or 4
+                diff -= step
+                vpdiff += step
+            }
+            if (diff >= (step shr 1)) {
+                nibble = nibble or 2
+                diff -= step shr 1
+                vpdiff += step shr 1
+            }
+            if (diff >= (step shr 2)) {
+                nibble = nibble or 1
+                vpdiff += step shr 2
+            }
+            pred = if ((nibble and 8) != 0) pred - vpdiff else pred + vpdiff
+            if (pred > 32767) pred = 32767
+            if (pred < -32768) pred = -32768
+            idx += IMA_IDX_TBL[nibble]
+            if (idx < 0) idx = 0
+            if (idx > 88) idx = 88
+
+            if (!hasLo) {
+                loNibble = nibble and 0x0F
+                hasLo = true
+            } else {
+                out.put(((loNibble) or ((nibble and 0x0F) shl 4)).toByte())
+                hasLo = false
+            }
+        }
+        if (hasLo) {
+            out.put(loNibble.toByte())
+        }
+        return out.array()
+    }
+
     fun toMono16kWav(context: Context, uri: Uri): ByteArray {
         val extractor = MediaExtractor()
         extractor.setDataSource(context, uri, null)

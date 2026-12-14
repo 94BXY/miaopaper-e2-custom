@@ -222,7 +222,7 @@ void mp_custom_rescan_media(void)
         struct dirent *ent;
         while ((ent = readdir(dm)) != NULL && s_sd_music_cnt < SD_MUSIC_MAX) {
             if (ent->d_name[0] == '.') continue;
-            if (!has_ext_ci(ent->d_name, ".wav")) continue;
+            if (!has_ext_ci(ent->d_name, ".wav") && !has_ext_ci(ent->d_name, ".ima")) continue;
             strip_ext(ent->d_name, s_sd_music[s_sd_music_cnt].title, sizeof(s_sd_music[0].title));
             snprintf(s_sd_music[s_sd_music_cnt].path, sizeof(s_sd_music[0].path),
                      "/sdcard/music/%.72s", ent->d_name);
@@ -1103,7 +1103,7 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
                                 ? s_sd_music[idx].title
                                 : k_music_tracks[idx - (int)s_sd_music_cnt].title;
         const char *tag = (idx < (int)s_sd_music_cnt)
-                              ? "WAV"
+                              ? "SD"
                               : k_music_tracks[idx - (int)s_sd_music_cnt].dur;
         char line[52];
         snprintf(line, sizeof(line), "%s%s",
@@ -1558,9 +1558,11 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         return 0;
     }
 
-    /* 0x65..0x67：通用 SD 卡媒体上传（0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio） */
+    /* 0x65..0x67：通用 SD 卡媒体高速上传（8 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio） */
     {
         static FILE *s_up_fp;
+        static uint8_t s_up_buf[8192];
+        static uint32_t s_up_buf_len;
         static char s_up_tmp[128];
         static char s_up_dst[128];
         static uint32_t s_up_total;
@@ -1570,6 +1572,7 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         if (op == 0x65u) {
             /* [dir_id u8][total u32 BE][filename 1..48B] */
             if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
+            s_up_buf_len = 0;
             if (len < 6u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
             uint8_t dir_id = data[0];
             const char *dir = (dir_id == 0u) ? "/sdcard/music"
@@ -1606,15 +1609,28 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
             return 0;
         }
         if (op == 0x66u) {
-            /* [seq u16 BE][data 1..200B] */
+            /* [seq u16 BE][data 1..243B]：先写入 8 KiB RAM 缓冲，攒满再批量落盘 SD 卡 */
             if (!s_up_fp || len <= 2u) { resp[0] = op; resp[1] = 0xFE; *resp_len = 2; return 0; }
             size_t dlen = (size_t)(len - 2u);
-            if (fwrite(data + 2u, 1, dlen, s_up_fp) != dlen) {
-                fclose(s_up_fp); s_up_fp = NULL;
-                resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
-                return 0;
+            if (s_up_buf_len + dlen > sizeof(s_up_buf)) {
+                if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
+                    fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
+                    resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+                    return 0;
+                }
+                s_up_buf_len = 0;
             }
+            memcpy(s_up_buf + s_up_buf_len, data + 2u, dlen);
+            s_up_buf_len += (uint32_t)dlen;
             s_up_written += (uint32_t)dlen;
+            if (s_up_written >= s_up_total && s_up_buf_len > 0u) {
+                if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
+                    fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
+                    resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+                    return 0;
+                }
+                s_up_buf_len = 0;
+            }
             if ((s_up_written - s_up_last_ack) >= 4096u || s_up_written >= s_up_total) {
                 s_up_last_ack = s_up_written;
                 resp[0] = op;
@@ -1630,8 +1646,12 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
             return 0;
         }
         if (op == 0x67u) {
-            /* 结束上传，落盘重命名并重扫 SD 曲库/词书 */
+            /* 结束上传：刷空剩余 RAM 缓冲、落盘重命名并重扫 SD 曲库/词书 */
             if (s_up_fp) {
+                if (s_up_buf_len > 0u) {
+                    (void)fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp);
+                    s_up_buf_len = 0;
+                }
                 fflush(s_up_fp);
                 fclose(s_up_fp);
                 s_up_fp = NULL;
