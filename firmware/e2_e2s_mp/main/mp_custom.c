@@ -184,9 +184,19 @@ static bool has_ext_ci(const char *name, const char *ext)
     return true;
 }
 
+static void copy_str(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= cap) n = cap - 1u;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static void strip_ext(const char *src, char *dst, size_t cap)
 {
-    snprintf(dst, cap, "%s", src);
+    copy_str(dst, cap, src);
     char *dot = strrchr(dst, '.');
     if (dot && dot != dst) *dot = '\0';
 }
@@ -215,7 +225,7 @@ void mp_custom_rescan_media(void)
             if (!has_ext_ci(ent->d_name, ".wav")) continue;
             strip_ext(ent->d_name, s_sd_music[s_sd_music_cnt].title, sizeof(s_sd_music[0].title));
             snprintf(s_sd_music[s_sd_music_cnt].path, sizeof(s_sd_music[0].path),
-                     "/sdcard/music/%s", ent->d_name);
+                     "/sdcard/music/%.72s", ent->d_name);
             s_sd_music_cnt++;
         }
         closedir(dm);
@@ -231,7 +241,7 @@ void mp_custom_rescan_media(void)
             if (!has_ext_ci(ent->d_name, ".txt") && !has_ext_ci(ent->d_name, ".csv")) continue;
             strip_ext(ent->d_name, s_sd_vocab[s_sd_vocab_cnt].name, sizeof(s_sd_vocab[0].name));
             snprintf(s_sd_vocab[s_sd_vocab_cnt].path, sizeof(s_sd_vocab[0].path),
-                     "/sdcard/vocab/%s", ent->d_name);
+                     "/sdcard/vocab/%.72s", ent->d_name);
             s_sd_vocab[s_sd_vocab_cnt].is_stock_dir = 0;
             s_sd_vocab_cnt++;
         }
@@ -291,18 +301,18 @@ static uint8_t load_vocab_txt(const char *path)
         if (!f[0] || !f[0][0]) continue;
         dyn_vocab_buf_t *b = &s_dyn_bufs[s_dyn_cnt];
         memset(b, 0, sizeof(*b));
-        snprintf(b->word, sizeof(b->word), "%s", f[0]);
+        copy_str(b->word, sizeof(b->word), f[0]);
         if (fi >= 3) {
-            snprintf(b->phon, sizeof(b->phon), "%s", f[1]);
-            snprintf(b->zh, sizeof(b->zh), "%s", f[2]);
-            if (fi >= 4) snprintf(b->ex1_en, sizeof(b->ex1_en), "%s", f[3]);
-            if (fi >= 5) snprintf(b->ex1_zh, sizeof(b->ex1_zh), "%s", f[4]);
+            copy_str(b->phon, sizeof(b->phon), f[1]);
+            copy_str(b->zh, sizeof(b->zh), f[2]);
+            if (fi >= 4) copy_str(b->ex1_en, sizeof(b->ex1_en), f[3]);
+            if (fi >= 5) copy_str(b->ex1_zh, sizeof(b->ex1_zh), f[4]);
         } else if (fi == 2) {
-            snprintf(b->phon, sizeof(b->phon), "/.../");
-            snprintf(b->zh, sizeof(b->zh), "%s", f[1]);
+            copy_str(b->phon, sizeof(b->phon), "/.../");
+            copy_str(b->zh, sizeof(b->zh), f[1]);
         } else {
-            snprintf(b->phon, sizeof(b->phon), "/.../");
-            snprintf(b->zh, sizeof(b->zh), "%s", f[0]);
+            copy_str(b->phon, sizeof(b->phon), "/.../");
+            copy_str(b->zh, sizeof(b->zh), f[0]);
         }
         bind_dyn_view(s_dyn_cnt);
         s_dyn_cnt++;
@@ -333,11 +343,11 @@ static uint8_t load_vocab_stock_dir(const char *dir_path)
     while ((ent = readdir(d)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         char cand[128];
-        snprintf(cand, sizeof(cand), "%s/%s", dir_path, ent->d_name);
+        snprintf(cand, sizeof(cand), "%.32s/%.80s", dir_path, ent->d_name);
         struct stat st;
         if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size > best_sz) {
             best_sz = (size_t)st.st_size;
-            snprintf(fpath, sizeof(fpath), "%s", cand);
+            copy_str(fpath, sizeof(fpath), cand);
         }
     }
     closedir(d);
