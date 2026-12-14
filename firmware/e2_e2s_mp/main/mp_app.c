@@ -3371,7 +3371,13 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 go_screen(MP_SCREEN_VOCAB_STUDY, 0);
             }
         } else if (key == MP_KEY_CANCEL) {
-            go_screen(MP_SCREEN_HOME, 0);
+            if (is_long) {
+                if (mp_custom_vocab_delete_idx(mp_custom.vocab_book_sel)) {
+                    page_commit();
+                }
+            } else {
+                go_screen(MP_SCREEN_HOME, 0);
+            }
         }
         return true;
     }
@@ -3461,18 +3467,32 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
     case MP_SCREEN_MUSIC_LIST: {
         uint8_t n = mp_custom_music_count();
         if (key == MP_KEY_LEFT) {
-            mp_custom.music_sel = (uint8_t)((mp_custom.music_sel + n - 1u) % n);
-            page_commit();
+            if (n > 0u) {
+                mp_custom.music_sel = (uint8_t)((mp_custom.music_sel + n - 1u) % n);
+                page_commit();
+            }
         } else if (key == MP_KEY_RIGHT) {
-            mp_custom.music_sel = (uint8_t)((mp_custom.music_sel + 1u) % n);
-            page_commit();
+            if (n > 0u) {
+                mp_custom.music_sel = (uint8_t)((mp_custom.music_sel + 1u) % n);
+                page_commit();
+            }
         } else if (key == MP_KEY_OK) {
-            mp_custom.music_idx = mp_custom.music_sel;
-            mp_custom.music_playing = 1;
-            mp_audio_set_volume(mp_custom.music_volume);
-            mp_custom_music_play_idx(mp_custom.music_idx);
-            go_screen(MP_SCREEN_MUSIC_PLAY, 0);
-        } else if (key == MP_KEY_CANCEL || key == MP_KEY_MENU) {
+            if (n > 0u) {
+                mp_custom.music_idx = mp_custom.music_sel;
+                mp_custom.music_playing = 1;
+                mp_audio_set_volume(mp_custom.music_volume);
+                mp_custom_music_play_idx(mp_custom.music_idx);
+                go_screen(MP_SCREEN_MUSIC_PLAY, 0);
+            }
+        } else if (key == MP_KEY_CANCEL) {
+            if (is_long) {
+                if (mp_custom_music_delete_idx(mp_custom.music_sel)) {
+                    page_commit();
+                }
+            } else {
+                go_screen(MP_SCREEN_HOME, 0);
+            }
+        } else if (key == MP_KEY_MENU) {
             go_screen(MP_SCREEN_HOME, 0);
         }
         return true;
@@ -3502,13 +3522,15 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
             }
             page_commit();
         } else if (key == MP_KEY_CANCEL) {
-            mp_custom.music_idx = (uint8_t)((mp_custom.music_idx + (is_long ? (n - 1u) : 1u)) % n);
-            mp_custom.music_sel = mp_custom.music_idx;
-            if (mp_custom.music_playing) {
-                mp_audio_set_volume(mp_custom.music_volume);
-                mp_custom_music_play_idx(mp_custom.music_idx);
+            if (n > 0u) {
+                mp_custom.music_idx = (uint8_t)((mp_custom.music_idx + (is_long ? (n - 1u) : 1u)) % n);
+                mp_custom.music_sel = mp_custom.music_idx;
+                if (mp_custom.music_playing) {
+                    mp_audio_set_volume(mp_custom.music_volume);
+                    mp_custom_music_play_idx(mp_custom.music_idx);
+                }
+                page_commit();
             }
-            page_commit();
         } else if (key == MP_KEY_MENU) {
             go_screen(MP_SCREEN_MUSIC_LIST, 0);
         }

@@ -68,9 +68,11 @@ uint8_t mp_custom_vocab_wrong_count(void);
 uint8_t mp_custom_vocab_book_count(void);
 const char *mp_custom_vocab_current_word(void);
 
-/* 音乐曲目信息与播放 */
+/* 音乐曲目信息、播放与删除 */
 uint8_t mp_custom_music_count(void);
 void mp_custom_music_play_idx(uint8_t idx);
+bool mp_custom_music_delete_idx(uint8_t idx);
+bool mp_custom_vocab_delete_idx(uint8_t book_sel);
 
 /* 渲染器（全部纯 C，写入 250x122 1bpp 逻辑帧 fb） */
 void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_count);

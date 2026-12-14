@@ -170,7 +170,7 @@ static bool i2s_set_rate(uint32_t rate)
     if (!s_tx_chan) return false;
     if (rate < 8000) rate = 8000;
     if (rate > 48000) rate = 48000;
-    if (rate == s_cur_rate && s_tx_enabled) return true;
+    if (rate == s_cur_rate) return true;
 
     if (s_tx_enabled) {
         (void)i2s_channel_disable(s_tx_chan);
@@ -356,6 +356,11 @@ static inline int16_t ima_decode_nibble(uint8_t nibble, int32_t *pred, int32_t *
     return (int16_t)(*pred);
 }
 
+/* 静态音频解码缓冲（避免在 mp_audio_task 栈上分配 2KB+ 导致 SD 播放栈溢出） */
+static uint8_t s_ima_in_buf[256];
+static int16_t s_aud_out_buf[1024]; /* 512 stereo frames */
+static int16_t s_wav_in_buf[512];
+
 static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop)
 {
     uint32_t rate = rd_le32(hdr + 4);
@@ -364,26 +369,24 @@ static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop)
         fclose(fp);
         return false;
     }
-    uint8_t in_buf[256];
-    int16_t out_buf[1024]; /* 512 stereo frames */
     do {
         fseek(fp, 16, SEEK_SET);
         int32_t pred = 0, idx = 0;
         while (!s_abort) {
-            size_t got = fread(in_buf, 1, sizeof(in_buf), fp);
+            size_t got = fread(s_ima_in_buf, 1, sizeof(s_ima_in_buf), fp);
             if (got == 0) break;
             size_t oi = 0;
             for (size_t i = 0; i < got; i++) {
-                uint8_t b = in_buf[i];
+                uint8_t b = s_ima_in_buf[i];
                 int16_t s0 = ima_decode_nibble((uint8_t)(b & 0x0Fu), &pred, &idx);
                 int16_t s1 = ima_decode_nibble((uint8_t)((b >> 4) & 0x0Fu), &pred, &idx);
-                out_buf[oi++] = s0;
-                out_buf[oi++] = s0;
-                out_buf[oi++] = s1;
-                out_buf[oi++] = s1;
+                s_aud_out_buf[oi++] = s0;
+                s_aud_out_buf[oi++] = s0;
+                s_aud_out_buf[oi++] = s1;
+                s_aud_out_buf[oi++] = s1;
             }
             size_t written = 0;
-            (void)i2s_channel_write(s_tx_chan, out_buf, oi * 2u, &written, pdMS_TO_TICKS(200));
+            (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, oi * 2u, &written, pdMS_TO_TICKS(200));
         }
     } while (loop && !s_abort);
     audio_stop_output();
@@ -442,28 +445,26 @@ static bool play_wav_file(const char *path, bool loop)
         return false;
     }
 
-    int16_t in_buf[512];
-    int16_t out_buf[512];
     do {
         fseek(fp, (long)data_off, SEEK_SET);
         uint32_t rem = data_len;
         while (rem > 0 && !s_abort) {
             uint32_t want = (channels == 1) ? 512u : 1024u;
             if (want > rem) want = rem;
-            size_t got = fread(in_buf, 1, want, fp);
+            size_t got = fread(s_wav_in_buf, 1, want, fp);
             if (got == 0) break;
             rem -= (uint32_t)got;
 
             size_t written = 0;
             if (channels == 2) {
-                (void)i2s_channel_write(s_tx_chan, in_buf, got, &written, pdMS_TO_TICKS(200));
+                (void)i2s_channel_write(s_tx_chan, s_wav_in_buf, got, &written, pdMS_TO_TICKS(200));
             } else {
                 size_t samples = got / 2u;
                 for (size_t i = 0; i < samples; i++) {
-                    out_buf[i * 2]     = in_buf[i];
-                    out_buf[i * 2 + 1] = in_buf[i];
+                    s_aud_out_buf[i * 2]     = s_wav_in_buf[i];
+                    s_aud_out_buf[i * 2 + 1] = s_wav_in_buf[i];
                 }
-                (void)i2s_channel_write(s_tx_chan, out_buf, samples * 4u, &written, pdMS_TO_TICKS(200));
+                (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, samples * 4u, &written, pdMS_TO_TICKS(200));
             }
         }
     } while (loop && !s_abort);
@@ -602,7 +603,7 @@ bool mp_audio_init(void)
     (void)es_write(0x32, 0x00);
     (void)es_write(0x31, 0x60);
 
-    if (xTaskCreate(mp_audio_task, "mp_audio", 4096, NULL, 4, &s_task) != pdPASS) {
+    if (xTaskCreate(mp_audio_task, "mp_audio", 6144, NULL, 4, &s_task) != pdPASS) {
         ESP_LOGW(TAG, "create mp_audio task failed");
         return false;
     }

@@ -167,6 +167,7 @@ typedef struct {
 
 static sd_music_item_t s_sd_music[SD_MUSIC_MAX];
 static uint8_t s_sd_music_cnt;
+static uint8_t s_builtin_hidden_mask; /* bit i=1 表示用户长按×删掉了第 i 首内置示例曲目 */
 static sd_vocab_book_t s_sd_vocab[SD_VOCAB_BOOK_MAX];
 static uint8_t s_sd_vocab_cnt;
 static dyn_vocab_buf_t s_dyn_bufs[DYN_WORD_MAX];
@@ -216,6 +217,17 @@ static bool dir_has_files(const char *dir_path)
 
 void mp_custom_rescan_media(void)
 {
+    /* 读取用户删除的内置曲目掩码（/sdcard/music/.del_builtin） */
+    s_builtin_hidden_mask = 0;
+    {
+        FILE *fm = fopen("/sdcard/music/.del_builtin", "rb");
+        if (fm) {
+            uint8_t m = 0;
+            if (fread(&m, 1, 1, fm) == 1) s_builtin_hidden_mask = m;
+            fclose(fm);
+        }
+    }
+
     s_sd_music_cnt = 0;
     DIR *dm = opendir("/sdcard/music");
     if (dm) {
@@ -664,9 +676,31 @@ uint8_t mp_custom_vocab_wrong_count(void)
     return cnt;
 }
 
+static uint8_t visible_builtin_count(void)
+{
+    uint8_t cnt = 0;
+    for (uint8_t i = 0; i < MUSIC_TRACK_COUNT; i++) {
+        if (!(s_builtin_hidden_mask & (1u << i))) cnt++;
+    }
+    return cnt;
+}
+
+static uint8_t visible_builtin_orig_idx(uint8_t vis_pos)
+{
+    uint8_t seen = 0;
+    for (uint8_t i = 0; i < MUSIC_TRACK_COUNT; i++) {
+        if (!(s_builtin_hidden_mask & (1u << i))) {
+            if (seen == vis_pos) return i;
+            seen++;
+        }
+    }
+    return 0;
+}
+
 uint8_t mp_custom_music_count(void)
 {
-    return (uint8_t)(s_sd_music_cnt + MUSIC_TRACK_COUNT);
+    /* SD 卡曲目 + 未被用户手动删除的内置曲目，不自动隐藏 */
+    return (uint8_t)(s_sd_music_cnt + visible_builtin_count());
 }
 
 void mp_custom_music_play_idx(uint8_t idx)
@@ -677,8 +711,47 @@ void mp_custom_music_play_idx(uint8_t idx)
     if (idx < s_sd_music_cnt) {
         (void)mp_audio_play_wav(s_sd_music[idx].path, true);
     } else {
-        (void)mp_audio_play_melody((uint8_t)(idx - s_sd_music_cnt), true);
+        uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - s_sd_music_cnt));
+        (void)mp_audio_play_melody(bi, true);
     }
+}
+
+bool mp_custom_music_delete_idx(uint8_t idx)
+{
+    uint8_t total = mp_custom_music_count();
+    if (total == 0 || idx >= total) return false;
+    if (mp_custom.music_playing && mp_custom.music_idx == idx) {
+        mp_audio_stop();
+        mp_custom.music_playing = 0;
+    }
+    if (idx < s_sd_music_cnt) {
+        if (remove(s_sd_music[idx].path) != 0) return false;
+        mp_custom_rescan_media();
+    } else {
+        uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - s_sd_music_cnt));
+        s_builtin_hidden_mask |= (uint8_t)(1u << bi);
+        (void)mkdir("/sdcard/music", 0775);
+        FILE *fm = fopen("/sdcard/music/.del_builtin", "wb");
+        if (fm) {
+            (void)fwrite(&s_builtin_hidden_mask, 1, 1, fm);
+            fclose(fm);
+        }
+    }
+    total = mp_custom_music_count();
+    if (mp_custom.music_sel >= total) mp_custom.music_sel = (total > 0u) ? (uint8_t)(total - 1u) : 0u;
+    if (mp_custom.music_idx >= total) mp_custom.music_idx = 0u;
+    return true;
+}
+
+bool mp_custom_vocab_delete_idx(uint8_t book_sel)
+{
+    /* 仅允许删除 /sdcard/vocab/ 下用户导入的词书，绝不删除原厂 /sdcard/bk/ 目录 */
+    if (book_sel >= s_sd_vocab_cnt || s_sd_vocab[book_sel].is_stock_dir) return false;
+    if (remove(s_sd_vocab[book_sel].path) != 0) return false;
+    mp_custom_rescan_media();
+    uint8_t max_sel = mp_custom_vocab_book_count();
+    if (mp_custom.vocab_book_sel > max_sel) mp_custom.vocab_book_sel = max_sel;
+    return true;
 }
 
 bool mp_custom_vocab_start(uint8_t book_sel)
@@ -1099,12 +1172,16 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
         bool sel = (mp_custom.music_sel == (uint8_t)idx);
         int fg = sel ? 0 : 1;
         if (sel) rrect_fill(fb, 6, top, bar_w, 21, 1);
-        const char *title = (idx < (int)s_sd_music_cnt)
-                                ? s_sd_music[idx].title
-                                : k_music_tracks[idx - (int)s_sd_music_cnt].title;
-        const char *tag = (idx < (int)s_sd_music_cnt)
-                              ? "SD"
-                              : k_music_tracks[idx - (int)s_sd_music_cnt].dur;
+        const char *title;
+        const char *tag;
+        if (idx < (int)s_sd_music_cnt) {
+            title = s_sd_music[idx].title;
+            tag   = "SD";
+        } else {
+            uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - (int)s_sd_music_cnt));
+            title = k_music_tracks[bi].title;
+            tag   = k_music_tracks[bi].dur;
+        }
         char line[52];
         snprintf(line, sizeof(line), "%s%s",
                  (mp_custom.music_playing && mp_custom.music_idx == (uint8_t)idx) ? "♪ " : "",
@@ -1120,22 +1197,34 @@ void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
         int ky = 22 + ((72 - kh) * scroll) / (total - vis);
         gfx_rect(fb, 243, ky, 2, kh, 1);
     }
-    draw_bottom_hint_str(fb, "[◀▶]选歌   [○]播放   [▭]回主桌面");
+    if (total == 0) {
+        mp_utf8_draw_center_px(fb, 52, "曲库为空，请在手机 App 上传音乐", 12, 1);
+    }
+    draw_bottom_hint_str(fb, (total > 0)
+                                 ? "[◀▶]选歌 [○]播 [长×]删 [▭]主页"
+                                 : "[▭]回主桌面");
 }
 
 void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
 {
     uint8_t total = mp_custom_music_count();
-    uint8_t idx = (total > 0) ? (uint8_t)(mp_custom.music_idx % total) : 0u;
+    if (total == 0) {
+        draw_simple_status(fb, st, "音乐播放", "0/0", true);
+        mp_utf8_draw_center_px(fb, 52, "曲库为空", 14, 1);
+        draw_bottom_hint_str(fb, "[▭]返回曲库");
+        return;
+    }
+    uint8_t idx = (uint8_t)(mp_custom.music_idx % total);
     const char *title;
     const char *artist;
     const char *dur;
     if (idx < s_sd_music_cnt) {
         title  = s_sd_music[idx].title;
         artist = "SD卡音乐";
-        dur    = "WAV";
+        dur    = "IMA/WAV";
     } else {
-        const mp_music_track_t *tr = &k_music_tracks[(idx - s_sd_music_cnt) % MUSIC_TRACK_COUNT];
+        uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - s_sd_music_cnt));
+        const mp_music_track_t *tr = &k_music_tracks[bi];
         title  = tr->title;
         artist = tr->artist;
         dur    = tr->dur;

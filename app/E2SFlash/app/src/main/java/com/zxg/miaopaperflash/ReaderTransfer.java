@@ -379,12 +379,24 @@ final class ReaderTransfer {
         if (data == null || data.length == 0) {
             throw new IOException("文件内容为空");
         }
-        byte[] nameBytes = fileName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        if (nameBytes.length == 0 || nameBytes.length > 48) {
-            byte[] trimmed = new byte[Math.min(48, Math.max(1, nameBytes.length))];
-            System.arraycopy(nameBytes, 0, trimmed, 0, trimmed.length);
-            nameBytes = trimmed;
+        // 截断超长中文文件名时必须保留后缀（.ima / .wav / .txt / .csv）且不截断 UTF-8 字符
+        int dot = fileName.lastIndexOf('.');
+        String ext = (dot > 0 && fileName.length() - dot <= 6) ? fileName.substring(dot) : "";
+        String base = (dot > 0 && fileName.length() - dot <= 6) ? fileName.substring(0, dot) : fileName;
+        byte[] extBytes = ext.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        int maxBaseBytes = Math.max(4, 48 - extBytes.length);
+        StringBuilder safeBase = new StringBuilder();
+        int used = 0;
+        for (int i = 0; i < base.length(); i++) {
+            String ch = base.substring(i, i + 1);
+            int cb = ch.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (used + cb > maxBaseBytes) break;
+            safeBase.append(ch);
+            used += cb;
         }
+        if (safeBase.length() == 0) safeBase.append("file");
+        String safeFileName = safeBase.toString() + ext;
+        byte[] nameBytes = safeFileName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
         Session s = openSession(context, device);
         try {
             listener.onStage("建立连接", "准备写入 " + fileName, 0f);
