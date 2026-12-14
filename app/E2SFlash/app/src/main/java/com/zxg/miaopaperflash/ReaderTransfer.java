@@ -385,7 +385,7 @@ final class ReaderTransfer {
             System.arraycopy(nameBytes, 0, trimmed, 0, trimmed.length);
             nameBytes = trimmed;
         }
-        Session s = Session.open(context, device, listener);
+        Session s = openSession(context, device);
         try {
             listener.onStage("建立连接", "准备写入 " + fileName, 0f);
             byte[] begin = new byte[6 + nameBytes.length];

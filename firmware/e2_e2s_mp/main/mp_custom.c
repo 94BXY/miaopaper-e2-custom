@@ -139,7 +139,7 @@ static const mp_music_track_t k_music_tracks[] = {
 };
 #define MUSIC_TRACK_COUNT ((uint8_t)(sizeof(k_music_tracks) / sizeof(k_music_tracks[0])))
 
-/* 动态 SD 卡曲库（/sdcard/music/*.wav）与 SD/原厂词书（/sdcard/vocab/*.txt, /sdcard/bk/bk0, bk1） */
+/* 动态 SD 卡曲库（/sdcard/music 目录 wav）与 SD/原厂词书（/sdcard/vocab 目录 txt, /sdcard/bk/bk0, bk1） */
 #define SD_MUSIC_MAX 24u
 #define SD_VOCAB_BOOK_MAX 8u
 #define DYN_WORD_MAX 32u
@@ -222,7 +222,7 @@ void mp_custom_rescan_media(void)
     }
 
     s_sd_vocab_cnt = 0;
-    /* 1) 扫描用户通过 App 导入的词书 (/sdcard/vocab/*.txt / *.csv) */
+    /* 1) 扫描用户通过 App 导入的词书 (/sdcard/vocab 目录 txt / csv) */
     DIR *dv = opendir("/sdcard/vocab");
     if (dv) {
         struct dirent *ent;
@@ -255,11 +255,11 @@ static void bind_dyn_view(uint8_t idx)
     dyn_vocab_buf_t *b = &s_dyn_bufs[idx];
     s_dyn_views[idx].word   = b->word;
     s_dyn_views[idx].phon   = b->phon;
-    s_dyn_views[idx].zh     = b->zh;
+    s_dyn_views[idx].mean   = b->zh;
     s_dyn_views[idx].ex1_en = b->ex1_en[0] ? b->ex1_en : "Practice this word in daily reading.";
-    s_dyn_views[idx].ex1_zh = b->ex1_zh[0] ? b->ex1_zh : "在日常阅读中反复巩固该词。";
+    s_dyn_views[idx].ex1_cn = b->ex1_zh[0] ? b->ex1_zh : "在日常阅读中反复巩固该词。";
     s_dyn_views[idx].ex2_en = b->ex2_en[0] ? b->ex2_en : b->word;
-    s_dyn_views[idx].ex2_zh = b->ex2_zh[0] ? b->ex2_zh : b->zh;
+    s_dyn_views[idx].ex2_cn = b->ex2_zh[0] ? b->ex2_zh : b->zh;
 }
 
 static uint8_t load_vocab_txt(const char *path)
