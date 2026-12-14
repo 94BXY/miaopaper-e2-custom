@@ -1,5 +1,6 @@
 output/
 tools/fonts/
+tools/platform-tools/
 firmware/e2_e2s_mp/build/
 firmware/e2_e2s_mp/sdkconfig
 firmware/e2_e2s_mp/components/text/assets/hz8_gb2312.bin
