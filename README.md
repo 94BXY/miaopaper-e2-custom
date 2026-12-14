@@ -36,15 +36,11 @@
 
 ---
 
-## E2 实机硬件引脚补充（供开发者参考）
+## 使用方法
 
-| 外设 | 引脚 / 参数 |
-| --- | --- |
-| ES8311 I2C | `I2C_NUM_0`，`SDA=GPIO35`，`SCL=GPIO18`，7-bit 地址 `0x18` |
-| I2S 音频总线 | `MCLK=GPIO21`，`BCLK=GPIO17`，`WS=GPIO33`，`DOUT=GPIO38`（`MCLK = 256 × fs`） |
-| 音频芯片供电 | `GPIO37`（低电平 `0` 通电，高电平 `1` 断电） |
-| 扬声器功放 `PA_EN` | `GPIO46`（高电平 `1` 开启，低电平 `0` 静音） |
-| 右键深睡唤醒 | `GPIO6`（`▶ 右键`，EXT1 低电平唤醒） |
+1. 前往 [Releases 页面](https://github.com/94BXY/miaopaper-e2-custom/releases) 下载最新版 `E2SFlash-custom.apk` 与 `miaopaper_e2_e2s.bin`，并在安卓手机上安装 APK。
+2. **首次刷入（原厂系统）**：扫描并连接 `Paperang_E2`，选择 `miaopaper_e2_e2s.bin` 刷入即可。
+3. **后续原地升级（免复原原厂）**：在 E2 进入 **【设置】→ 蓝牙 → 开**，App 中重新扫描并连接 **`MPP_E2S`**，直接选择新版 `miaopaper_e2_e2s.bin` 即可无线 OTA 覆盖升级。
 
 ---
 
@@ -56,11 +52,15 @@
 
 ---
 
-## 刷机与无线升级
+## E2 实机硬件引脚补充（供开发者参考）
 
-1. 前往 [Releases 页面](https://github.com/94BXY/miaopaper-e2-custom/releases) 下载最新版 `E2SFlash-custom.apk` 与 `miaopaper_e2_e2s.bin`，并在安卓手机上安装 APK。
-2. **首次刷入（原厂系统）**：扫描并连接 `Paperang_E2`，选择 `miaopaper_e2_e2s.bin` 刷入即可。
-3. **后续原地升级（免复原原厂）**：在 E2 进入 **【设置】→ 蓝牙 → 开**，App 中重新扫描并连接 **`MPP_E2S`**，直接选择新版 `miaopaper_e2_e2s.bin` 即可无线 OTA 覆盖升级。
+| 外设 | 引脚 / 参数 |
+| --- | --- |
+| ES8311 I2C | `I2C_NUM_0`，`SDA=GPIO35`，`SCL=GPIO18`，7-bit 地址 `0x18` |
+| I2S 音频总线 | `MCLK=GPIO21`，`BCLK=GPIO17`，`WS=GPIO33`，`DOUT=GPIO38`（`MCLK = 256 × fs`） |
+| 音频芯片供电 | `GPIO37`（低电平 `0` 通电，高电平 `1` 断电） |
+| 扬声器功放 `PA_EN` | `GPIO46`（高电平 `1` 开启，低电平 `0` 静音） |
+| 右键深睡唤醒 | `GPIO6`（`▶ 右键`，EXT1 低电平唤醒） |
 
 ---
 
