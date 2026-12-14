@@ -61,6 +61,13 @@ final class ReaderTransfer {
     private static final int OP_PROBE_STOCK_READ = 0x61;
     private static final int OP_PROBE_BK_DIR = 0x62;
     private static final int OP_PROBE_STOCK_BURST = 0x63;
+    private static final int OP_SD_FILE_BEGIN = 0x65;
+    private static final int OP_SD_FILE_DATA  = 0x66;
+    private static final int OP_SD_FILE_END   = 0x67;
+
+    public static final int DIR_MUSIC       = 0;
+    public static final int DIR_VOCAB       = 1;
+    public static final int DIR_VOCAB_AUDIO = 2;
     private static final int OP_SET_TIME = 0xDD;
 
     private static final int ST_OK = 0x00;
@@ -354,6 +361,108 @@ final class ReaderTransfer {
                 }
             }
             return new StockProbeResult(bkList, proj, addr, size, bin);
+        } finally {
+            s.close();
+        }
+    }
+
+    /** 上传自定义音频（/sdcard/music/）或词书（/sdcard/vocab/）文件到 E2 SD 卡（BLE 0x65..0x67）。 */
+    public static void uploadCustomFile(
+            Context context,
+            BluetoothDevice device,
+            int dirId,
+            String fileName,
+            byte[] data,
+            String stageTitle,
+            Listener listener
+    ) throws IOException {
+        if (data == null || data.length == 0) {
+            throw new IOException("文件内容为空");
+        }
+        byte[] nameBytes = fileName.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (nameBytes.length == 0 || nameBytes.length > 48) {
+            byte[] trimmed = new byte[Math.min(48, Math.max(1, nameBytes.length))];
+            System.arraycopy(nameBytes, 0, trimmed, 0, trimmed.length);
+            nameBytes = trimmed;
+        }
+        Session s = Session.open(context, device, listener);
+        try {
+            listener.onStage("建立连接", "准备写入 " + fileName, 0f);
+            byte[] begin = new byte[6 + nameBytes.length];
+            begin[0] = (byte) OP_SD_FILE_BEGIN;
+            begin[1] = (byte) (dirId & 0xFF);
+            begin[2] = (byte) ((data.length >>> 24) & 0xFF);
+            begin[3] = (byte) ((data.length >>> 16) & 0xFF);
+            begin[4] = (byte) ((data.length >>> 8) & 0xFF);
+            begin[5] = (byte) (data.length & 0xFF);
+            System.arraycopy(nameBytes, 0, begin, 6, nameBytes.length);
+
+            s.clearNotifications();
+            s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            byte[] ack = s.awaitNotify(OP_SD_FILE_BEGIN, 5_000);
+            if (ack == null || ack.length < 2 || (ack[1] & 0xFF) != ST_OK) {
+                throw new IOException("设备拒绝接收文件（请确认已刷入 v1.5.1+ 固件）");
+            }
+
+            int total = data.length;
+            int chunkMax = Math.max(16, Math.min(200, s.mtu - 6));
+            int sent = 0;
+            int acked = 0;
+            int seq = 0;
+            long startMs = SystemClock.elapsedRealtime();
+            long lastUiMs = 0L;
+
+            while (sent < total) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new InterruptedIOException("已取消");
+                }
+                while (sent - acked >= 4096) {
+                    byte[] a = s.awaitNotify(OP_SD_FILE_DATA, 8_000);
+                    if (a == null || a.length < 6 || (a[1] & 0xFF) != ST_OK) {
+                        throw new IOException("传输流控超时 written=" + acked + "/" + total);
+                    }
+                    acked = ((a[2] & 0xFF) << 24) | ((a[3] & 0xFF) << 16) |
+                            ((a[4] & 0xFF) << 8) | (a[5] & 0xFF);
+                }
+                int take = Math.min(chunkMax, total - sent);
+                byte[] pkt = new byte[3 + take];
+                pkt[0] = (byte) OP_SD_FILE_DATA;
+                pkt[1] = (byte) ((seq >>> 8) & 0xFF);
+                pkt[2] = (byte) (seq & 0xFF);
+                System.arraycopy(data, sent, pkt, 3, take);
+                s.writeMain(pkt, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+                sent += take;
+                seq++;
+
+                long now = SystemClock.elapsedRealtime();
+                if (now - lastUiMs >= 150L || sent == total) {
+                    lastUiMs = now;
+                    float secs = Math.max(0.1f, (now - startMs) / 1000f);
+                    float kbps = (sent / 1024f) / secs;
+                    listener.onStage(
+                            stageTitle,
+                            String.format(Locale.US, "%d / %d KB (%.1f KB/s)", sent / 1024, (total + 1023) / 1024, kbps),
+                            (float) sent / total
+                    );
+                }
+            }
+
+            while (acked < total) {
+                byte[] a = s.awaitNotify(OP_SD_FILE_DATA, 8_000);
+                if (a == null || a.length < 6 || (a[1] & 0xFF) != ST_OK) {
+                    break;
+                }
+                acked = ((a[2] & 0xFF) << 24) | ((a[3] & 0xFF) << 16) |
+                        ((a[4] & 0xFF) << 8) | (a[5] & 0xFF);
+            }
+
+            listener.onStage("正在校验并保存…", fileName, 1f);
+            s.clearNotifications();
+            s.writeMain(new byte[]{(byte) OP_SD_FILE_END}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            byte[] endAck = s.awaitNotify(OP_SD_FILE_END, 8_000);
+            if (endAck == null || endAck.length < 2 || (endAck[1] & 0xFF) != ST_OK) {
+                throw new IOException("保存文件失败");
+            }
         } finally {
             s.close();
         }

@@ -214,6 +214,14 @@ class MainActivity : ComponentActivity() {
         if (uri != null) loadBook(uri)
     }
 
+    private val pickAudio = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) startUploadCustomMedia(uri, isVocab = false)
+    }
+
+    private val pickVocab = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) startUploadCustomMedia(uri, isVocab = true)
+    }
+
     private val pickVisualImage = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) loadLockImage(uri)
     }
@@ -351,8 +359,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendLockImage = { startSendLockImage() },
-                        onProbeStock = { startProbeStock(dumpBin = false) },
-                        onDumpStockBin = { startProbeStock(dumpBin = true) },
+                        onProbeStock = { launchDocumentPicker(pickAudio, arrayOf("audio/*", "*/*")) },
+                        onDumpStockBin = { launchDocumentPicker(pickVocab, arrayOf("text/*", "*/*")) },
                         onCancel = {
                             AppLog.w("APP", "用户点击取消当前任务")
                             worker?.interrupt()
@@ -863,8 +871,15 @@ class MainActivity : ComponentActivity() {
         launch("E2-LOADBOOK") {
             stage("解析电子书…")
             val name = displayName(uri, "book.txt")
-            val raw = readUriBytes(uri, TransferMedia.MAX_BOOK_BYTES * 2)
-            val prepared = TransferMedia.prepareTxtBook(name, raw)
+            val raw = readUriBytes(uri, TransferMedia.MAX_BOOK_BYTES * 4)
+            val prepared = if (name.lowercase().endsWith(".epub")) {
+                stage("解析 EPUB 章节…")
+                val plain = EpubConverter.toPlainText(raw)
+                val txtName = name.substringBeforeLast('.') + ".txt"
+                TransferMedia.prepareTxtBook(txtName, plain)
+            } else {
+                TransferMedia.prepareTxtBook(name, raw)
+            }
             AppLog.i(
                 "BOOK",
                 "加载电子书成功 file=$name srcEnc=${prepared.sourceEncoding} raw=${raw.size} B out=${prepared.bytes.size} B enc=${prepared.enc}",
@@ -876,6 +891,58 @@ class MainActivity : ComponentActivity() {
             UiState()
         }
     }
+
+    private fun startUploadCustomMedia(uri: Uri, isVocab: Boolean) {
+        withPermissions {
+            val selected = target.value
+            if (selected == null || selected.model != DeviceModel.READER) {
+                state.value = UiState(
+                    title = "请先连接 MPP_E2S",
+                    detail = "在 E2【设置】中打开蓝牙，重新扫描并选中 MPP_E2S 后再上传",
+                    tone = Tone.WARNING,
+                )
+                return@withPermissions
+            }
+            if (!working.compareAndSet(false, true)) return@withPermissions
+            launch(if (isVocab) "E2-VOCAB" else "E2-AUDIO") {
+                val origName = displayName(uri, if (isVocab) "vocab.txt" else "music.wav")
+                val (dirId, targetName, payload, stageTitle) = if (isVocab) {
+                    stage("读取词书文件…", origName)
+                    val raw = readUriBytes(uri, 4 * 1024 * 1024)
+                    val safeName = if (origName.lowercase().endsWith(".csv") || origName.lowercase().endsWith(".txt")) {
+                        origName
+                    } else {
+                        "$origName.txt"
+                    }
+                    Quad(ReaderTransfer.DIR_VOCAB, safeName, raw, "上传词书")
+                } else {
+                    stage("转码音频为 16kHz WAV…", origName)
+                    val wav = AudioConverter.toMono16kWav(applicationContext, uri)
+                    val base = origName.substringBeforeLast('.')
+                    Quad(ReaderTransfer.DIR_MUSIC, "$base.wav", wav, "上传音乐")
+                }
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext,
+                    selected.device,
+                    dirId,
+                    targetName,
+                    payload,
+                    stageTitle,
+                ) { title, detail, progress ->
+                    stage(title = title, detail = detail, progress = progress)
+                }
+                val doneMsg = "${if (isVocab) "词书" else "音频"}已保存：$targetName (${(payload.size + 1023) / 1024} KB)"
+                main.post { stockProbeSummary.value = doneMsg }
+                UiState(
+                    title = if (isVocab) "词书导入成功" else "音频上传成功",
+                    detail = doneMsg,
+                    tone = Tone.SUCCESS,
+                )
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     private fun loadLockImage(uri: Uri) {
         if (!working.compareAndSet(false, true)) return
@@ -2243,10 +2310,10 @@ private fun BookTransferCard(
                 BookIcon(color = fg, modifier = Modifier.size(15.dp))
             }
         },
-        title = "电子书",
+        title = "电子书 (TXT / EPUB)",
         action = {
             CardActionButton(
-                label = if (book == null) "选择 TXT" else "更换",
+                label = if (book == null) "选择文件" else "更换",
                 enabled = !busy,
                 primary = book == null,
                 onClick = onPickBook,
@@ -2256,7 +2323,7 @@ private fun BookTransferCard(
         if (book == null) {
             EmptySlotBox(
                 enabled = !busy,
-                text = "选择本地 .txt 文件",
+                text = "选择本地 .txt 或 .epub 电子书",
                 icon = { fg -> BookIcon(color = fg, modifier = Modifier.size(16.dp)) },
                 onClick = onPickBook,
             )
@@ -2403,13 +2470,13 @@ private fun StockProbeCard(
     ToolboxCard(
         leading = {
             CardIconBadge(active = readerReady) { fg ->
-                Text("探", color = fg, style = MaterialTheme.typography.labelMedium)
+                Text("音", color = fg, style = MaterialTheme.typography.labelMedium)
             }
         },
-        title = "原厂槽与词库只读探测",
+        title = "音乐与词书导入",
         action = {
             CardActionButton(
-                label = "读词库目录",
+                label = "上传音乐",
                 enabled = readerReady && !busy,
                 primary = true,
                 onClick = onProbe,
@@ -2417,12 +2484,12 @@ private fun StockProbeCard(
         },
     ) {
         Text(
-            text = summary ?: "连接 MPP_E2S 后可只读查看 /sdcard/bk 原版词书目录，并导出原厂固件用于提取 ES8311 扬声器引脚（绝不写入任何字节）。",
+            text = summary ?: "支持直接选择手机里的 MP3 / M4A / WAV（自动离线转码上传至 /sdcard/music/）以及 .txt / .csv 自定义词书（上传至 /sdcard/vocab/）。机身【单词】页也会自动识别原厂 /sdcard/bk/bk0、bk1 词书。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         PrimaryFullButton(
-            label = "只读导出原厂固件 (.bin，约2~3分钟)",
+            label = "导入自定义词书 (.txt / .csv)",
             enabled = readerReady && !busy,
             compact = true,
             onClick = onDumpBin,

@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -25,6 +26,7 @@
 #endif
 
 #include "gfx.h"
+#include "mp_audio.h"
 #include "mp_font.h"
 #include "mp_store.h"
 
@@ -131,11 +133,278 @@ typedef struct {
 } mp_music_track_t;
 
 static const mp_music_track_t k_music_tracks[] = {
-    { "卡农 · 八音盒",   "待接I2S音频引脚", "03:20" },
-    { "天空之城 · 钢琴", "待接I2S音频引脚", "03:45" },
-    { "雨夜自习 Lo-Fi",  "待接I2S音频引脚", "04:10" },
+    { "卡农 · 八音盒",   "内置纯音乐", "03:20" },
+    { "天空之城 · 钢琴", "内置纯音乐", "03:45" },
+    { "雨夜自习 Lo-Fi",  "内置轻音乐", "04:10" },
 };
 #define MUSIC_TRACK_COUNT ((uint8_t)(sizeof(k_music_tracks) / sizeof(k_music_tracks[0])))
+
+/* 动态 SD 卡曲库（/sdcard/music/*.wav）与 SD/原厂词书（/sdcard/vocab/*.txt, /sdcard/bk/bk0, bk1） */
+#define SD_MUSIC_MAX 24u
+#define SD_VOCAB_BOOK_MAX 8u
+#define DYN_WORD_MAX 32u
+
+typedef struct {
+    char title[40];
+    char path[96];
+} sd_music_item_t;
+
+typedef struct {
+    char name[36];
+    char path[96];
+    uint8_t is_stock_dir;
+} sd_vocab_book_t;
+
+typedef struct {
+    char word[28];
+    char phon[24];
+    char zh[64];
+    char ex1_en[72];
+    char ex1_zh[72];
+    char ex2_en[72];
+    char ex2_zh[72];
+} dyn_vocab_buf_t;
+
+static sd_music_item_t s_sd_music[SD_MUSIC_MAX];
+static uint8_t s_sd_music_cnt;
+static sd_vocab_book_t s_sd_vocab[SD_VOCAB_BOOK_MAX];
+static uint8_t s_sd_vocab_cnt;
+static dyn_vocab_buf_t s_dyn_bufs[DYN_WORD_MAX];
+static mp_vocab_word_t s_dyn_views[DYN_WORD_MAX];
+static uint8_t s_dyn_cnt;
+
+static bool has_ext_ci(const char *name, const char *ext)
+{
+    size_t nl = strlen(name), el = strlen(ext);
+    if (nl <= el) return false;
+    const char *p = name + (nl - el);
+    for (size_t i = 0; i < el; i++) {
+        if (tolower((unsigned char)p[i]) != tolower((unsigned char)ext[i])) return false;
+    }
+    return true;
+}
+
+static void strip_ext(const char *src, char *dst, size_t cap)
+{
+    snprintf(dst, cap, "%s", src);
+    char *dot = strrchr(dst, '.');
+    if (dot && dot != dst) *dot = '\0';
+}
+
+static bool dir_has_files(const char *dir_path)
+{
+    DIR *d = opendir(dir_path);
+    if (!d) return false;
+    struct dirent *ent;
+    bool found = false;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] != '.') { found = true; break; }
+    }
+    closedir(d);
+    return found;
+}
+
+void mp_custom_rescan_media(void)
+{
+    s_sd_music_cnt = 0;
+    DIR *dm = opendir("/sdcard/music");
+    if (dm) {
+        struct dirent *ent;
+        while ((ent = readdir(dm)) != NULL && s_sd_music_cnt < SD_MUSIC_MAX) {
+            if (ent->d_name[0] == '.') continue;
+            if (!has_ext_ci(ent->d_name, ".wav")) continue;
+            strip_ext(ent->d_name, s_sd_music[s_sd_music_cnt].title, sizeof(s_sd_music[0].title));
+            snprintf(s_sd_music[s_sd_music_cnt].path, sizeof(s_sd_music[0].path),
+                     "/sdcard/music/%s", ent->d_name);
+            s_sd_music_cnt++;
+        }
+        closedir(dm);
+    }
+
+    s_sd_vocab_cnt = 0;
+    /* 1) 扫描用户通过 App 导入的词书 (/sdcard/vocab/*.txt / *.csv) */
+    DIR *dv = opendir("/sdcard/vocab");
+    if (dv) {
+        struct dirent *ent;
+        while ((ent = readdir(dv)) != NULL && s_sd_vocab_cnt < SD_VOCAB_BOOK_MAX) {
+            if (ent->d_name[0] == '.') continue;
+            if (!has_ext_ci(ent->d_name, ".txt") && !has_ext_ci(ent->d_name, ".csv")) continue;
+            strip_ext(ent->d_name, s_sd_vocab[s_sd_vocab_cnt].name, sizeof(s_sd_vocab[0].name));
+            snprintf(s_sd_vocab[s_sd_vocab_cnt].path, sizeof(s_sd_vocab[0].path),
+                     "/sdcard/vocab/%s", ent->d_name);
+            s_sd_vocab[s_sd_vocab_cnt].is_stock_dir = 0;
+            s_sd_vocab_cnt++;
+        }
+        closedir(dv);
+    }
+    /* 2) 自动识别原厂词书目录 /sdcard/bk/bk0 与 /sdcard/bk/bk1 */
+    static const char *const k_bk_dirs[2] = { "/sdcard/bk/bk0", "/sdcard/bk/bk1" };
+    static const char *const k_bk_labels[2] = { "原厂词书 1 (bk0)", "原厂词书 2 (bk1)" };
+    for (int i = 0; i < 2 && s_sd_vocab_cnt < SD_VOCAB_BOOK_MAX; i++) {
+        if (dir_has_files(k_bk_dirs[i])) {
+            snprintf(s_sd_vocab[s_sd_vocab_cnt].name, sizeof(s_sd_vocab[0].name), "%s", k_bk_labels[i]);
+            snprintf(s_sd_vocab[s_sd_vocab_cnt].path, sizeof(s_sd_vocab[0].path), "%s", k_bk_dirs[i]);
+            s_sd_vocab[s_sd_vocab_cnt].is_stock_dir = 1;
+            s_sd_vocab_cnt++;
+        }
+    }
+}
+
+static void bind_dyn_view(uint8_t idx)
+{
+    dyn_vocab_buf_t *b = &s_dyn_bufs[idx];
+    s_dyn_views[idx].word   = b->word;
+    s_dyn_views[idx].phon   = b->phon;
+    s_dyn_views[idx].zh     = b->zh;
+    s_dyn_views[idx].ex1_en = b->ex1_en[0] ? b->ex1_en : "Practice this word in daily reading.";
+    s_dyn_views[idx].ex1_zh = b->ex1_zh[0] ? b->ex1_zh : "在日常阅读中反复巩固该词。";
+    s_dyn_views[idx].ex2_en = b->ex2_en[0] ? b->ex2_en : b->word;
+    s_dyn_views[idx].ex2_zh = b->ex2_zh[0] ? b->ex2_zh : b->zh;
+}
+
+static uint8_t load_vocab_txt(const char *path)
+{
+    s_dyn_cnt = 0;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return 0;
+    char line[256];
+    while (s_dyn_cnt < DYN_WORD_MAX && fgets(line, (int)sizeof(line), fp)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\r' || line[n - 1] == '\n' || line[n - 1] == ' ')) {
+            line[--n] = '\0';
+        }
+        char *p = line;
+        /* 跳过 UTF-8 BOM */
+        if ((uint8_t)p[0] == 0xEF && (uint8_t)p[1] == 0xBB && (uint8_t)p[2] == 0xBF) p += 3;
+        if (!p[0] || p[0] == '#') continue;
+
+        char sep = strchr(p, '\t') ? '\t' : (strchr(p, '|') ? '|' : ',');
+        char *f[5] = { NULL, NULL, NULL, NULL, NULL };
+        int fi = 0;
+        f[fi++] = p;
+        for (char *q = p; *q && fi < 5; q++) {
+            if (*q == sep) {
+                *q = '\0';
+                f[fi++] = q + 1;
+            }
+        }
+        if (!f[0] || !f[0][0]) continue;
+        dyn_vocab_buf_t *b = &s_dyn_bufs[s_dyn_cnt];
+        memset(b, 0, sizeof(*b));
+        snprintf(b->word, sizeof(b->word), "%s", f[0]);
+        if (fi >= 3) {
+            snprintf(b->phon, sizeof(b->phon), "%s", f[1]);
+            snprintf(b->zh, sizeof(b->zh), "%s", f[2]);
+            if (fi >= 4) snprintf(b->ex1_en, sizeof(b->ex1_en), "%s", f[3]);
+            if (fi >= 5) snprintf(b->ex1_zh, sizeof(b->ex1_zh), "%s", f[4]);
+        } else if (fi == 2) {
+            snprintf(b->phon, sizeof(b->phon), "/.../");
+            snprintf(b->zh, sizeof(b->zh), "%s", f[1]);
+        } else {
+            snprintf(b->phon, sizeof(b->phon), "/.../");
+            snprintf(b->zh, sizeof(b->zh), "%s", f[0]);
+        }
+        bind_dyn_view(s_dyn_cnt);
+        s_dyn_cnt++;
+    }
+    fclose(fp);
+    return s_dyn_cnt;
+}
+
+static bool is_ascii_word(const char *s, size_t len)
+{
+    if (len < 3 || len > 22) return false;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '-' || c == '\'')) return false;
+    }
+    return (s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z');
+}
+
+/* 从原厂 /sdcard/bk/bk0 或 bk1 目录中扫描提取可读 UTF-8 单词与中文释义 */
+static uint8_t load_vocab_stock_dir(const char *dir_path)
+{
+    s_dyn_cnt = 0;
+    DIR *d = opendir(dir_path);
+    if (!d) return 0;
+    char fpath[128] = {0};
+    struct dirent *ent;
+    size_t best_sz = 0;
+    while ((ent = readdir(d)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char cand[128];
+        snprintf(cand, sizeof(cand), "%s/%s", dir_path, ent->d_name);
+        struct stat st;
+        if (stat(cand, &st) == 0 && S_ISREG(st.st_mode) && (size_t)st.st_size > best_sz) {
+            best_sz = (size_t)st.st_size;
+            snprintf(fpath, sizeof(fpath), "%s", cand);
+        }
+    }
+    closedir(d);
+    if (!fpath[0]) return 0;
+
+    FILE *fp = fopen(fpath, "rb");
+    if (!fp) return 0;
+    static uint8_t s_scan_buf[16384];
+    size_t got = fread(s_scan_buf, 1, sizeof(s_scan_buf) - 1u, fp);
+    fclose(fp);
+    s_scan_buf[got] = 0;
+
+    /* 提取相邻的英文词条与 UTF-8 中文释义块 */
+    size_t i = 0;
+    while (i + 4 < got && s_dyn_cnt < DYN_WORD_MAX) {
+        if (!((s_scan_buf[i] >= 'a' && s_scan_buf[i] <= 'z') ||
+              (s_scan_buf[i] >= 'A' && s_scan_buf[i] <= 'Z'))) {
+            i++;
+            continue;
+        }
+        size_t ws = i;
+        while (i < got && ((s_scan_buf[i] >= 'a' && s_scan_buf[i] <= 'z') ||
+                           (s_scan_buf[i] >= 'A' && s_scan_buf[i] <= 'Z') ||
+                           s_scan_buf[i] == '-' || s_scan_buf[i] == '\'')) {
+            i++;
+        }
+        size_t wlen = i - ws;
+        if (!is_ascii_word((const char *)(s_scan_buf + ws), wlen)) continue;
+        /* 向后 160 字节内查找 UTF-8 中文释义（0xE4..0xE9 开头） */
+        size_t lim = (i + 160 < got) ? (i + 160) : got;
+        size_t zs = 0;
+        for (size_t j = i; j + 2 < lim; j++) {
+            if (s_scan_buf[j] >= 0xE4u && s_scan_buf[j] <= 0xE9u &&
+                (s_scan_buf[j + 1] & 0xC0u) == 0x80u && (s_scan_buf[j + 2] & 0xC0u) == 0x80u) {
+                zs = j;
+                break;
+            }
+        }
+        if (zs == 0) continue;
+        size_t ze = zs;
+        while (ze < lim && ze - zs < 56 && s_scan_buf[ze] >= 0x20u) ze++;
+        if (ze <= zs) continue;
+
+        dyn_vocab_buf_t *b = &s_dyn_bufs[s_dyn_cnt];
+        memset(b, 0, sizeof(*b));
+        if (wlen >= sizeof(b->word)) wlen = sizeof(b->word) - 1u;
+        memcpy(b->word, s_scan_buf + ws, wlen);
+        b->word[wlen] = '\0';
+        snprintf(b->phon, sizeof(b->phon), "/原厂词库/");
+        size_t zlen = ze - zs;
+        if (zlen >= sizeof(b->zh)) zlen = sizeof(b->zh) - 1u;
+        memcpy(b->zh, s_scan_buf + zs, zlen);
+        b->zh[zlen] = '\0';
+        bind_dyn_view(s_dyn_cnt);
+        s_dyn_cnt++;
+        i = ze;
+    }
+    return s_dyn_cnt;
+}
+
+static const mp_vocab_word_t *get_vocab_word(uint8_t gid)
+{
+    if ((gid & 0x80u) != 0u && s_dyn_cnt > 0u) {
+        return &s_dyn_views[(gid & 0x7Fu) % s_dyn_cnt];
+    }
+    return &k_vocab_words[gid % VOCAB_TOTAL_WORDS];
+}
 
 static const char *const k_clock_names[MP_CLOCK_STYLE_COUNT] = {
     "极简大字",
@@ -366,15 +635,14 @@ const char *mp_custom_font_label(uint8_t px)
 
 uint8_t mp_custom_vocab_book_count(void)
 {
-    return VOCAB_BOOK_COUNT;
+    return (uint8_t)(s_sd_vocab_cnt + VOCAB_BOOK_COUNT);
 }
 
 const char *mp_custom_vocab_current_word(void)
 {
     if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) return "";
     uint8_t wi = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
-    if (wi >= VOCAB_TOTAL_WORDS) return "";
-    return k_vocab_words[wi].word;
+    return get_vocab_word(wi)->word;
 }
 
 uint8_t mp_custom_vocab_wrong_count(void)
@@ -388,21 +656,43 @@ uint8_t mp_custom_vocab_wrong_count(void)
 
 uint8_t mp_custom_music_count(void)
 {
-    return MUSIC_TRACK_COUNT;
+    return (uint8_t)(s_sd_music_cnt + MUSIC_TRACK_COUNT);
+}
+
+void mp_custom_music_play_idx(uint8_t idx)
+{
+    uint8_t total = mp_custom_music_count();
+    if (total == 0) return;
+    idx %= total;
+    if (idx < s_sd_music_cnt) {
+        (void)mp_audio_play_wav(s_sd_music[idx].path, true);
+    } else {
+        (void)mp_audio_play_melody((uint8_t)(idx - s_sd_music_cnt), true);
+    }
 }
 
 bool mp_custom_vocab_start(uint8_t book_sel)
 {
     mp_custom.vocab_queue_len = 0;
     mp_custom.vocab_cur_book = book_sel;
-    if (book_sel >= VOCAB_BOOK_COUNT) {
+    uint8_t total_books = mp_custom_vocab_book_count();
+    if (book_sel >= total_books) {
+        /* 生词本 */
         for (uint8_t i = 0; i < VOCAB_TOTAL_WORDS; i++) {
             if (mp_custom.vocab_wrong_mask & (1u << i)) {
                 mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = i;
             }
         }
+    } else if (book_sel < s_sd_vocab_cnt) {
+        /* SD 卡词书 / 原厂 bk0/bk1 词书 */
+        uint8_t loaded = s_sd_vocab[book_sel].is_stock_dir
+                             ? load_vocab_stock_dir(s_sd_vocab[book_sel].path)
+                             : load_vocab_txt(s_sd_vocab[book_sel].path);
+        for (uint8_t i = 0; i < loaded && mp_custom.vocab_queue_len < 32u; i++) {
+            mp_custom.vocab_queue[mp_custom.vocab_queue_len++] = (uint8_t)(0x80u | i);
+        }
     } else {
-        const mp_vocab_book_t *bk = &k_vocab_books[book_sel];
+        const mp_vocab_book_t *bk = &k_vocab_books[book_sel - s_sd_vocab_cnt];
         for (uint8_t i = 0; i < bk->count; i++) {
             uint8_t gid = (uint8_t)(bk->start + i);
             if (!(mp_custom.vocab_mastered_mask & (1u << gid))) {
@@ -432,12 +722,16 @@ void mp_custom_vocab_commit_next(void)
     if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_len) return;
     uint8_t gid = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
     if (mp_custom.vocab_choice == 1u) {
-        mp_custom.vocab_mastered_mask |= (1u << gid);
-        mp_custom.vocab_wrong_mask &= ~(1u << gid);
+        if ((gid & 0x80u) == 0u) {
+            mp_custom.vocab_mastered_mask |= (1u << gid);
+            mp_custom.vocab_wrong_mask &= ~(1u << gid);
+        }
         mp_custom.vocab_known_cnt++;
     } else {
-        mp_custom.vocab_mastered_mask &= ~(1u << gid);
-        mp_custom.vocab_wrong_mask |= (1u << gid);
+        if ((gid & 0x80u) == 0u) {
+            mp_custom.vocab_mastered_mask &= ~(1u << gid);
+            mp_custom.vocab_wrong_mask |= (1u << gid);
+        }
         mp_custom.vocab_wrong_cnt++;
         if (mp_custom.vocab_queue_len < 30u &&
             mp_custom.vocab_queue_len < (uint8_t)(mp_custom.vocab_queue_init * 2u)) {
@@ -546,7 +840,7 @@ void mp_custom_render_vocab_books(uint8_t *fb, const mp_ui_state_t *st)
     else rrect_frame(fb, 128, 20, 116, 17, 1);
     mp_utf8_draw_px(fb, 134, 23, is_cn ? "● 看中想英(当前)" : "  看中想英", 12, 108, is_cn ? 0 : 1);
 
-    int total = VOCAB_BOOK_COUNT + 1;
+    int total = (int)mp_custom_vocab_book_count() + 1;
     int vis = 3;
     int scroll = 0;
     if (total > vis) {
@@ -564,8 +858,11 @@ void mp_custom_render_vocab_books(uint8_t *fb, const mp_ui_state_t *st)
 
         const char *name;
         char rbuf[20];
-        if (idx < VOCAB_BOOK_COUNT) {
-            const mp_vocab_book_t *bk = &k_vocab_books[idx];
+        if (idx < (int)s_sd_vocab_cnt) {
+            name = s_sd_vocab[idx].name;
+            snprintf(rbuf, sizeof(rbuf), "%s", s_sd_vocab[idx].is_stock_dir ? "原厂" : "SD");
+        } else if (idx < (int)(s_sd_vocab_cnt + VOCAB_BOOK_COUNT)) {
+            const mp_vocab_book_t *bk = &k_vocab_books[idx - (int)s_sd_vocab_cnt];
             uint8_t done = 0;
             for (uint8_t k = 0; k < bk->count; k++) {
                 if (mp_custom.vocab_mastered_mask & (1u << (bk->start + k))) done++;
@@ -617,11 +914,16 @@ void mp_custom_render_vocab_study(uint8_t *fb, const mp_ui_state_t *st)
         return;
     }
     uint8_t gid = mp_custom.vocab_queue[mp_custom.vocab_queue_pos];
-    const mp_vocab_word_t *w = &k_vocab_words[gid % VOCAB_TOTAL_WORDS];
+    const mp_vocab_word_t *w = get_vocab_word(gid);
     bool is_cn = (mp_settings.vocab_mode == MP_VOCAB_MODE_CN2EN);
-    const char *bname = (mp_custom.vocab_cur_book < VOCAB_BOOK_COUNT)
-                            ? k_vocab_books[mp_custom.vocab_cur_book].name
-                            : "生词本";
+    const char *bname;
+    if (mp_custom.vocab_cur_book < s_sd_vocab_cnt) {
+        bname = s_sd_vocab[mp_custom.vocab_cur_book].name;
+    } else if (mp_custom.vocab_cur_book < s_sd_vocab_cnt + VOCAB_BOOK_COUNT) {
+        bname = k_vocab_books[mp_custom.vocab_cur_book - s_sd_vocab_cnt].name;
+    } else {
+        bname = "生词本";
+    }
     char prog[24];
     if (mp_custom.vocab_queue_pos >= mp_custom.vocab_queue_init) {
         snprintf(prog, sizeof(prog), "重考 %u/%u",
@@ -769,38 +1071,77 @@ static void draw_static_vinyl(uint8_t *fb, int cx, int cy, int r, bool playing)
 
 void mp_custom_render_music_list(uint8_t *fb, const mp_ui_state_t *st)
 {
-    draw_simple_status(fb, st, "音乐曲库", "共3首", true);
-    for (int i = 0; i < MUSIC_TRACK_COUNT; i++) {
-        int top = 21 + i * 21;
-        bool sel = (mp_custom.music_sel == (uint8_t)i);
+    int total = (int)mp_custom_music_count();
+    char cnt_str[16];
+    snprintf(cnt_str, sizeof(cnt_str), "共%d首", total);
+    draw_simple_status(fb, st, "音乐曲库", cnt_str, true);
+    int vis = 3;
+    int scroll = 0;
+    if (total > vis) {
+        scroll = (int)mp_custom.music_sel - 1;
+        if (scroll < 0) scroll = 0;
+        if (scroll > total - vis) scroll = total - vis;
+    }
+    int bar_w = (total > vis) ? 232 : 238;
+    for (int i = 0; i < vis && (scroll + i) < total; i++) {
+        int idx = scroll + i;
+        int top = 21 + i * 24;
+        bool sel = (mp_custom.music_sel == (uint8_t)idx);
         int fg = sel ? 0 : 1;
-        if (sel) rrect_fill(fb, 6, top, 238, 19, 1);
-        char line[48];
+        if (sel) rrect_fill(fb, 6, top, bar_w, 21, 1);
+        const char *title = (idx < (int)s_sd_music_cnt)
+                                ? s_sd_music[idx].title
+                                : k_music_tracks[idx - (int)s_sd_music_cnt].title;
+        const char *tag = (idx < (int)s_sd_music_cnt)
+                              ? "WAV"
+                              : k_music_tracks[idx - (int)s_sd_music_cnt].dur;
+        char line[52];
         snprintf(line, sizeof(line), "%s%s",
-                 (mp_custom.music_playing && mp_custom.music_idx == (uint8_t)i) ? "♪ " : "",
-                 k_music_tracks[i].title);
-        mp_utf8_draw_px(fb, 12, top + 2, line, 14, 178, fg);
-        int rw = mp_utf8_width_px(k_music_tracks[i].dur, 12);
-        mp_utf8_draw_px(fb, 240 - rw, top + 4, k_music_tracks[i].dur, 12, rw + 2, fg);
+                 (mp_custom.music_playing && mp_custom.music_idx == (uint8_t)idx) ? "♪ " : "",
+                 title);
+        mp_utf8_draw_px(fb, 12, top + 3, line, 14, bar_w - 52, fg);
+        int rw = mp_utf8_width_px(tag, 12);
+        mp_utf8_draw_px(fb, 6 + bar_w - rw - 6, top + 5, tag, 12, rw + 2, fg);
+    }
+    if (total > vis) {
+        for (int y = 22; y <= 94; y += 3) gfx_px(fb, 243, y, 1);
+        int kh = (72 * vis) / total;
+        if (kh < 12) kh = 12;
+        int ky = 22 + ((72 - kh) * scroll) / (total - vis);
+        gfx_rect(fb, 243, ky, 2, kh, 1);
     }
     draw_bottom_hint_str(fb, "[◀▶]选歌   [○]播放   [▭]回主桌面");
 }
 
 void mp_custom_render_music_play(uint8_t *fb, const mp_ui_state_t *st)
 {
-    const mp_music_track_t *tr = &k_music_tracks[mp_custom.music_idx % MUSIC_TRACK_COUNT];
+    uint8_t total = mp_custom_music_count();
+    uint8_t idx = (total > 0) ? (uint8_t)(mp_custom.music_idx % total) : 0u;
+    const char *title;
+    const char *artist;
+    const char *dur;
+    if (idx < s_sd_music_cnt) {
+        title  = s_sd_music[idx].title;
+        artist = "SD卡音乐";
+        dur    = "WAV";
+    } else {
+        const mp_music_track_t *tr = &k_music_tracks[(idx - s_sd_music_cnt) % MUSIC_TRACK_COUNT];
+        title  = tr->title;
+        artist = tr->artist;
+        dur    = tr->dur;
+    }
     char mid[28];
     snprintf(mid, sizeof(mid), "%u/%u %s",
-             (unsigned)(mp_custom.music_idx + 1u),
-             (unsigned)MUSIC_TRACK_COUNT,
+             (unsigned)(idx + 1u),
+             (unsigned)total,
              k_music_modes[mp_custom.music_mode % 3u]);
     draw_simple_status(fb, st, "音乐播放", mid, true);
 
     draw_static_vinyl(fb, 33, 54, 22, mp_custom.music_playing != 0);
 
-    mp_utf8_draw_px(fb, 64, 26, tr->title, 16, 180, 1);
+    mp_utf8_draw_px(fb, 64, 26, title, 16, 180, 1);
     char meta[48];
-    snprintf(meta, sizeof(meta), "%s · %s", tr->artist, tr->dur);
+    snprintf(meta, sizeof(meta), "%s · %s", artist, dur);
     mp_utf8_draw_px(fb, 64, 46, meta, 10, 180, 1);
 
     char vol[20];
@@ -1206,6 +1547,102 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         *resp_len = pos;
         return 0;
     }
+
+    /* 0x65..0x67：通用 SD 卡媒体上传（0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio） */
+    {
+        static FILE *s_up_fp;
+        static char s_up_tmp[128];
+        static char s_up_dst[128];
+        static uint32_t s_up_total;
+        static uint32_t s_up_written;
+        static uint32_t s_up_last_ack;
+
+        if (op == 0x65u) {
+            /* [dir_id u8][total u32 BE][filename 1..48B] */
+            if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
+            if (len < 6u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+            uint8_t dir_id = data[0];
+            const char *dir = (dir_id == 0u) ? "/sdcard/music"
+                            : (dir_id == 1u) ? "/sdcard/vocab"
+                            : (dir_id == 2u) ? "/sdcard/vocab_audio" : NULL;
+            if (!dir) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+            s_up_total = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
+                         ((uint32_t)data[3] << 8)  | (uint32_t)data[4];
+            size_t nlen = (size_t)(len - 5u);
+            if (nlen == 0 || nlen > 48u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+            char safe[52];
+            size_t si = 0;
+            for (size_t i = 0; i < nlen && si < 48u; i++) {
+                char c = (char)data[5u + i];
+                if (c == '/' || c == '\\' || c == ':' || c == '\0') c = '_';
+                safe[si++] = c;
+            }
+            safe[si] = '\0';
+            if (strstr(safe, "..") != NULL) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+
+            (void)mkdir(dir, 0775);
+            snprintf(s_up_dst, sizeof(s_up_dst), "%s/%s", dir, safe);
+            snprintf(s_up_tmp, sizeof(s_up_tmp), "%s/.up.tmp", dir);
+            s_up_fp = fopen(s_up_tmp, "wb");
+            if (!s_up_fp) { resp[0] = op; resp[1] = 0xFF; *resp_len = 2; return 0; }
+            s_up_written = 0;
+            s_up_last_ack = 0;
+#ifdef ESP_PLATFORM
+            mp_ble_set_upload_active(1);
+#endif
+            resp[0] = op;
+            resp[1] = 0x00;
+            *resp_len = 2;
+            return 0;
+        }
+        if (op == 0x66u) {
+            /* [seq u16 BE][data 1..200B] */
+            if (!s_up_fp || len <= 2u) { resp[0] = op; resp[1] = 0xFE; *resp_len = 2; return 0; }
+            size_t dlen = (size_t)(len - 2u);
+            if (fwrite(data + 2u, 1, dlen, s_up_fp) != dlen) {
+                fclose(s_up_fp); s_up_fp = NULL;
+                resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
+                return 0;
+            }
+            s_up_written += (uint32_t)dlen;
+            if ((s_up_written - s_up_last_ack) >= 4096u || s_up_written >= s_up_total) {
+                s_up_last_ack = s_up_written;
+                resp[0] = op;
+                resp[1] = 0x00;
+                resp[2] = (uint8_t)(s_up_written >> 24);
+                resp[3] = (uint8_t)(s_up_written >> 16);
+                resp[4] = (uint8_t)(s_up_written >> 8);
+                resp[5] = (uint8_t)(s_up_written);
+                *resp_len = 6;
+            } else {
+                *resp_len = 0;
+            }
+            return 0;
+        }
+        if (op == 0x67u) {
+            /* 结束上传，落盘重命名并重扫 SD 曲库/词书 */
+            if (s_up_fp) {
+                fflush(s_up_fp);
+                fclose(s_up_fp);
+                s_up_fp = NULL;
+                (void)remove(s_up_dst);
+                (void)rename(s_up_tmp, s_up_dst);
+            }
+#ifdef ESP_PLATFORM
+            mp_ble_set_upload_active(0);
+#endif
+            mp_custom_rescan_media();
+            resp[0] = op;
+            resp[1] = 0x00;
+            resp[2] = (uint8_t)(s_up_written >> 24);
+            resp[3] = (uint8_t)(s_up_written >> 16);
+            resp[4] = (uint8_t)(s_up_written >> 8);
+            resp[5] = (uint8_t)(s_up_written);
+            *resp_len = 6;
+            return 0;
+        }
+    }
+
     (void)data; (void)len;
     return -1;
 }

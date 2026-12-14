@@ -31,7 +31,11 @@ static const char *TAG = "mp_audio";
 #define MP_AUDIO_I2S_BCLK    GPIO_NUM_17
 #define MP_AUDIO_I2S_WS      GPIO_NUM_33
 #define MP_AUDIO_I2S_DOUT    GPIO_NUM_38
-#define MP_AUDIO_PA_GPIO     GPIO_NUM_37
+/* 实机原厂 audio_init(@0x4207a19b) / audio_deinit(@0x4207a080) 精确确认：
+ *   - GPIO37: 音频芯片供电开关（PMOS，低电平 0=通电，高电平 1=断电）
+ *   - GPIO46: 扬声器功放 PA_EN（高电平 1=开功放，低电平 0=静音关闭） */
+#define MP_AUDIO_PWR_GPIO    GPIO_NUM_37
+#define MP_AUDIO_PA_GPIO     GPIO_NUM_46
 
 typedef enum {
     AUD_CMD_NONE = 0,
@@ -103,35 +107,51 @@ static uint8_t vol_to_reg(uint8_t vol)
     return (uint8_t)(0x70u + ((uint32_t)vol * (0xBAu - 0x70u)) / 100u);
 }
 
+static void codec_power(bool on)
+{
+    /* GPIO37 低电平通电，高电平断电 */
+    gpio_set_level(MP_AUDIO_PWR_GPIO, on ? 0 : 1);
+}
+
 static void pa_enable(bool on)
 {
+    /* GPIO46 高电平开功放，低电平静音 */
     gpio_set_level(MP_AUDIO_PA_GPIO, on ? 1 : 0);
 }
 
 static esp_err_t es8311_setup(void)
 {
+    /* 严格对齐原厂 paperang_e2 ES8311 初始化 + 启动寄存器序列（Slave 模式，MCLK=256*fs，16-bit I2S） */
     static const uint8_t init_seq[][2] = {
         { 0x45, 0x00 }, /* GP */
         { 0x01, 0x3F }, /* CLK_MANAGER: MCLK from MCLK pin, all clocks on */
-        { 0x02, 0x00 }, /* CLK_MANAGER2: mult/div default (256*fs) */
-        { 0x03, 0x10 }, /* CLK_MANAGER3 */
+        { 0x02, 0x00 }, /* CLK_MANAGER2: pre_div=1, pre_multi=1 */
+        { 0x03, 0x10 }, /* CLK_MANAGER3: fs_mode=0, adc_osr=0x10 */
         { 0x16, 0x24 }, /* ADC */
-        { 0x04, 0x10 }, /* DAC OSR */
-        { 0x05, 0x00 }, /* CLK_MANAGER5 */
+        { 0x04, 0x10 }, /* CLK_MANAGER4: dac_osr=0x10 */
+        { 0x05, 0x00 }, /* CLK_MANAGER5: adc_div=1, dac_div=1 */
+        { 0x06, 0x03 }, /* CLK_MANAGER6: bclk_div=4 (reg=3) */
+        { 0x07, 0x00 }, /* CLK_MANAGER7: lrck_h=0 */
+        { 0x08, 0xFF }, /* CLK_MANAGER8: lrck_l=0xFF (256 MCLK per LRCK) */
         { 0x0B, 0x00 }, /* SYSTEM */
         { 0x0C, 0x00 }, /* SYSTEM */
         { 0x10, 0x1F }, /* SYSTEM */
         { 0x11, 0x7F }, /* SYSTEM */
         { 0x00, 0x80 }, /* RESET: CSM power on, slave mode */
-        { 0x09, 0x0C }, /* SDP_IN: 16-bit I2S standard */
-        { 0x0A, 0x0C }, /* SDP_OUT: 16-bit I2S standard */
-        { 0x0D, 0x01 }, /* SYSTEM: power up analog */
+        { 0x01, 0x3F }, /* ensure clocks enabled after CSM on */
+        { 0x09, 0x0C }, /* SDP_IN: 16-bit I2S standard, unmuted */
+        { 0x0A, 0x4C }, /* SDP_OUT: 16-bit I2S, ADC out muted */
+        { 0x17, 0xBF }, /* ADC volume */
         { 0x0E, 0x02 }, /* SYSTEM: enable analog PGA/DAC bias */
         { 0x12, 0x00 }, /* SYSTEM: power up DAC */
-        { 0x13, 0x10 }, /* SYSTEM: enable output drive */
+        { 0x13, 0x10 }, /* SYSTEM: enable HP/SPK output drive */
+        { 0x14, 0x1A }, /* SYSTEM: analog input/output config */
+        { 0x0D, 0x01 }, /* SYSTEM: power up analog */
+        { 0x15, 0x40 }, /* SYSTEM: DAC ramp */
         { 0x1B, 0x0A }, /* ADC */
         { 0x1C, 0x6A }, /* ADC */
         { 0x37, 0x08 }, /* DAC EQ bypass */
+        { 0x45, 0x00 }, /* GP */
         { 0x31, 0x00 }, /* DAC unmute */
     };
     for (size_t i = 0; i < sizeof(init_seq) / sizeof(init_seq[0]); i++) {
@@ -425,16 +445,18 @@ bool mp_audio_init(void)
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock) return false;
 
-    /* 1) Speaker PA_EN (GPIO37): 默认拉低防爆音与省电 */
-    gpio_config_t pa_cfg = {
-        .pin_bit_mask = (1ULL << MP_AUDIO_PA_GPIO),
+    /* 1) 音频电源 GPIO37 (低电平通电) + 扬声器功放 GPIO46 (高电平开功放) */
+    gpio_config_t pwr_cfg = {
+        .pin_bit_mask = (1ULL << MP_AUDIO_PWR_GPIO) | (1ULL << MP_AUDIO_PA_GPIO),
         .mode = GPIO_MODE_OUTPUT,
         .pull_up_en = GPIO_PULLUP_DISABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE,
     };
-    (void)gpio_config(&pa_cfg);
+    (void)gpio_config(&pwr_cfg);
     pa_enable(false);
+    codec_power(true);
+    vTaskDelay(pdMS_TO_TICKS(25)); /* 等待 ES8311 供电稳定后再做 I2C 通信 */
 
     /* 2) I2C0 (SDA=35, SCL=18): 若背光已建总线则复用，否则新建 */
     esp_err_t err = i2c_master_get_bus_handle(MP_AUDIO_I2C_PORT, &s_i2c_bus);
@@ -509,7 +531,7 @@ bool mp_audio_init(void)
     }
 
     s_hw_ok = true;
-    ESP_LOGI(TAG, "ES8311 + I2S + PA(GPIO37) ready");
+    ESP_LOGI(TAG, "ES8311 + I2S + PWR(GPIO37=0) + PA(GPIO46=1) ready");
     return true;
 }
 
@@ -591,6 +613,7 @@ void mp_audio_shutdown(void)
     s_abort = true;
     vTaskDelay(pdMS_TO_TICKS(30));
     audio_stop_output();
+    codec_power(false); /* 深睡前拉高 GPIO37 彻底断电省电 */
     if (s_i2c_owned && s_i2c_bus) {
         (void)s_i2c_owned;
     }

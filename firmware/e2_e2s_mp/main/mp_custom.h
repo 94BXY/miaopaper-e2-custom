@@ -55,6 +55,7 @@ typedef struct {
 extern mp_custom_state_t mp_custom;
 
 void mp_custom_init(void);
+void mp_custom_rescan_media(void);
 
 /* 5 款时间样式名称与壁纸槽名称 */
 const char *mp_custom_clock_name(uint8_t style);
@@ -67,8 +68,9 @@ uint8_t mp_custom_vocab_wrong_count(void);
 uint8_t mp_custom_vocab_book_count(void);
 const char *mp_custom_vocab_current_word(void);
 
-/* 音乐曲目信息 */
+/* 音乐曲目信息与播放 */
 uint8_t mp_custom_music_count(void);
+void mp_custom_music_play_idx(uint8_t idx);
 
 /* 渲染器（全部纯 C，写入 250x122 1bpp 逻辑帧 fb） */
 void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_count);

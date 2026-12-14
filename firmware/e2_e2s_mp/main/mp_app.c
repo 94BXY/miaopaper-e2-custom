@@ -179,7 +179,8 @@ RTC_DATA_ATTR static struct {
     uint32_t char_pos;
 } s_rtc;
 static uint8_t s_no_xtal32k;           /* 缓存本机是否确认缺少外部 32.768 kHz 晶振 */
-static uint8_t s_woke_unlock;          /* 本次冷启动是否通过长按 ○ 从锁屏深睡成功唤醒 */
+static uint8_t s_woke_unlock;          /* 本次冷启动是否通过长按 ▶ 从锁屏深睡成功解锁 */
+static uint8_t s_woke_show_time;       /* 本次冷启动是否通过短按 ▶ 从锁屏深睡唤醒看时间 */
 static uint8_t s_woke_charge;          /* 本次冷启动是否由插充电器 EXT1 唤醒 */
 static uint32_t s_clock_saved_unix;    /* 上次写入 /sdcard/mp/clock.bin 的时间戳 */
 static uint8_t s_lock_ok_down;         /* 浅锁屏态正在按住 ○ 键等待满 1 秒唤醒 */
@@ -315,12 +316,12 @@ static void sleep_hold_power_pins(void)
     (void)gpio_hold_en(BOARD_SD_PWR_GPIO);
 }
 
-/* 构造锁屏深睡 EXT1 唤醒掩码（对齐原厂 0x4202ac1c）：
- *   - 未充电（GPIO5=高）：同时监听确认键 GPIO8 与充电检测 GPIO5，插线即可唤醒；
- *   - 充电中（GPIO5=低）：仅监听确认键 GPIO8，防止低电平 GPIO5 触发秒醒循环。 */
+/* 构造锁屏深睡 EXT1 唤醒掩码（定制映射：右键 ▶ GPIO6 唤醒，短按看时间、长按解锁）：
+ *   - 未充电（GPIO5=高）：同时监听右键 GPIO6 与充电检测 GPIO5，插线即可唤醒；
+ *   - 充电中（GPIO5=低）：仅监听右键 GPIO6，防止低电平 GPIO5 触发秒醒循环。 */
 static uint64_t sleep_lock_wake_mask(void)
 {
-    uint64_t mask = (1ULL << BOARD_KEY_OK_GPIO);
+    uint64_t mask = (1ULL << BOARD_KEY_NEXT_GPIO);
     gpio_config_t chg_cfg = {
         .pin_bit_mask = 1ULL << BOARD_CHARGE_DET_GPIO,
         .mode = GPIO_MODE_INPUT,
@@ -346,13 +347,13 @@ static void __attribute__((noreturn)) enter_ext1_deep_sleep(uint64_t wake_mask)
         (void)rtc_gpio_pulldown_dis(BOARD_CHARGE_DET_GPIO);
         (void)rtc_gpio_pullup_en(BOARD_CHARGE_DET_GPIO);
     }
-    if (wake_mask & (1ULL << BOARD_KEY_OK_GPIO)) {
-        (void)rtc_gpio_hold_dis(BOARD_KEY_OK_GPIO);
-        (void)rtc_gpio_init(BOARD_KEY_OK_GPIO);
-        (void)rtc_gpio_set_direction(BOARD_KEY_OK_GPIO,
+    if (wake_mask & (1ULL << BOARD_KEY_NEXT_GPIO)) {
+        (void)rtc_gpio_hold_dis(BOARD_KEY_NEXT_GPIO);
+        (void)rtc_gpio_init(BOARD_KEY_NEXT_GPIO);
+        (void)rtc_gpio_set_direction(BOARD_KEY_NEXT_GPIO,
                                      RTC_GPIO_MODE_INPUT_ONLY);
-        (void)rtc_gpio_pulldown_dis(BOARD_KEY_OK_GPIO);
-        (void)rtc_gpio_pullup_en(BOARD_KEY_OK_GPIO);
+        (void)rtc_gpio_pulldown_dis(BOARD_KEY_NEXT_GPIO);
+        (void)rtc_gpio_pullup_en(BOARD_KEY_NEXT_GPIO);
     }
     (void)esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
 #if SOC_PM_SUPPORT_RTC_PERIPH_PD
@@ -379,9 +380,9 @@ void mp_app_early_wake_check(void)
     (void)gpio_hold_dis(BOARD_SD_PWR_GPIO);
     (void)gpio_hold_dis(BOARD_VBAT_EN_GPIO);
     (void)rtc_gpio_hold_dis(BOARD_CHARGE_DET_GPIO);
-    (void)rtc_gpio_hold_dis(BOARD_KEY_OK_GPIO);
+    (void)rtc_gpio_hold_dis(BOARD_KEY_NEXT_GPIO);
     (void)rtc_gpio_deinit(BOARD_CHARGE_DET_GPIO);
-    (void)rtc_gpio_deinit(BOARD_KEY_OK_GPIO);
+    (void)rtc_gpio_deinit(BOARD_KEY_NEXT_GPIO);
 
     uint32_t causes = esp_sleep_get_wakeup_causes();
     uint64_t ext1 = (causes & (1UL << ESP_SLEEP_WAKEUP_EXT1))
@@ -389,6 +390,7 @@ void mp_app_early_wake_check(void)
                         : 0ULL;
 
     s_woke_unlock = 0;
+    s_woke_show_time = 0;
     s_woke_charge = 0;
 
     /* 插充电线触发 EXT1 唤醒（无论来自锁屏深睡还是低电深睡）：直接放行开机并弹充电弹窗。 */
@@ -402,23 +404,21 @@ void mp_app_early_wake_check(void)
 
     if ((causes & (1UL << ESP_SLEEP_WAKEUP_EXT1)) &&
         s_rtc.magic == MP_RTC_MAGIC && s_rtc.deep_locked) {
-        gpio_config_t ok_cfg = {
-            .pin_bit_mask = 1ULL << BOARD_KEY_OK_GPIO,
+        gpio_config_t next_cfg = {
+            .pin_bit_mask = 1ULL << BOARD_KEY_NEXT_GPIO,
             .mode = GPIO_MODE_INPUT,
             .pull_up_en = GPIO_PULLUP_ENABLE,
             .pull_down_en = GPIO_PULLDOWN_DISABLE,
             .intr_type = GPIO_INTR_DISABLE,
         };
-        (void)gpio_config(&ok_cfg);
-        /* 留出 10 ms 等待 RTC->数字 IO MUX 切换与上拉电平建立稳定后再采样。 */
+        (void)gpio_config(&next_cfg);
         vTaskDelay(pdMS_TO_TICKS(10));
 
-        /* 持续按住满 MP_WAKE_HOLD_MS（叠加启动耗时约 1 秒）即刻放行唤醒，无需松手；
-         * 采用连续 2 次高电平确认（40 ms 去抖），防止按键瞬间接触抖动误踢回深睡。 */
+        /* 长按 ▶ 右键满 MP_WAKE_HOLD_MS：直接解锁；短按 ▶ 右键：唤醒并在锁屏页展示 5 秒时钟。 */
         uint32_t elapsed = 0;
         uint8_t high_streak = 0;
         while (elapsed < MP_WAKE_HOLD_MS) {
-            if (gpio_get_level(BOARD_KEY_OK_GPIO) == 0) {
+            if (gpio_get_level(BOARD_KEY_NEXT_GPIO) == 0) {
                 high_streak = 0;
             } else {
                 high_streak++;
@@ -429,20 +429,13 @@ void mp_app_early_wake_check(void)
             vTaskDelay(pdMS_TO_TICKS(20));
             elapsed += 20;
         }
+        s_rtc.deep_locked = 0;
         if (elapsed >= MP_WAKE_HOLD_MS) {
             s_woke_unlock = 1;
-            s_rtc.deep_locked = 0;
-            /* 绝不在外设上电稳压前触碰 I2C 总线，统一交由 mp_app_boot() 在 storage_init()/display_init()/power_init() 完成后点亮背光。 */
-            return;
+        } else {
+            s_woke_show_time = 1;
         }
-
-        /* 短按误触：不挂载存储/屏幕，原样回到深睡状态并保持充电脚唤醒与走时基准。
-         * 若本机已知无 32k 晶振，在 esp_deep_sleep_start() 内部同步前恢复 RC_FAST_D256 防止降压慢走。 */
-        sleep_hold_power_pins();
-        if (s_rtc.no_xtal32k) {
-            mp_clock_hw_ensure_rc_fast_for_sleep();
-        }
-        enter_ext1_deep_sleep(sleep_lock_wake_mask());
+        return;
     }
 
     if (s_rtc.magic == MP_RTC_MAGIC) {
@@ -1783,6 +1776,7 @@ static void open_select(void)
         return;
     }
     rescan_books();
+    mp_custom_rescan_media();
     if (s_done_n == 0) {
         mp_app_state.sel = 0;
         go_screen(MP_SCREEN_EMPTY, 0);
@@ -2012,6 +2006,7 @@ static void delete_commit(void)
         return;
     }
     rescan_books();
+    mp_custom_rescan_media();
     if (s_done_n == 0) {
         mp_app_state.sel = 0;
         go_screen(MP_SCREEN_EMPTY, 0);
@@ -2517,6 +2512,7 @@ static void retry_action(void)
         if (storage_sd_ok() && mp_store_init() == 0) {
             mp_app_state.storage_ok = 1;
             rescan_books();
+    mp_custom_rescan_media();
             s_error_kind = ERR_NONE;
             open_clock(1);
         } else {
@@ -2838,7 +2834,8 @@ static void ok_single_action(uint32_t now)
         lock_show_prompt(now);        /* 锁屏图短按 ○ 跳解锁提示页；长按 ○ 才解锁 */
         break;
     case MP_SCREEN_EMPTY:
-        rescan_books();               /* [○]刷新：重扫目录 */
+        rescan_books();
+    mp_custom_rescan_media();               /* [○]刷新：重扫目录 */
         if (s_done_n > 0) {
             open_select();
         } else {
@@ -3100,6 +3097,7 @@ static void on_click(uint8_t key, uint32_t now)
             open_clock(0);
         } else if (key == MP_KEY_MENU) {
             rescan_books();
+    mp_custom_rescan_media();
             if (s_done_n > 0) {
                 open_select();
             } else {
@@ -3338,6 +3336,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 go_screen(MP_SCREEN_VOCAB_BOOKS, 0);
             } else if (mp_custom.home_sel == 1u) {
                 rescan_books();
+    mp_custom_rescan_media();
                 go_screen(s_done_n ? MP_SCREEN_SELECT : MP_SCREEN_EMPTY, 0);
             } else if (mp_custom.home_sel == 2u) {
                 go_screen(MP_SCREEN_MUSIC_LIST, 0);
@@ -3471,7 +3470,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
             mp_custom.music_idx = mp_custom.music_sel;
             mp_custom.music_playing = 1;
             mp_audio_set_volume(mp_custom.music_volume);
-            mp_audio_play_melody(mp_custom.music_idx, true);
+            mp_custom_music_play_idx(mp_custom.music_idx);
             go_screen(MP_SCREEN_MUSIC_PLAY, 0);
         } else if (key == MP_KEY_CANCEL || key == MP_KEY_MENU) {
             go_screen(MP_SCREEN_HOME, 0);
@@ -3496,7 +3495,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 mp_custom.music_playing = mp_custom.music_playing ? 0u : 1u;
                 if (mp_custom.music_playing) {
                     mp_audio_set_volume(mp_custom.music_volume);
-                    mp_audio_play_melody(mp_custom.music_idx, true);
+                    mp_custom_music_play_idx(mp_custom.music_idx);
                 } else {
                     mp_audio_stop();
                 }
@@ -3507,7 +3506,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
             mp_custom.music_sel = mp_custom.music_idx;
             if (mp_custom.music_playing) {
                 mp_audio_set_volume(mp_custom.music_volume);
-                mp_audio_play_melody(mp_custom.music_idx, true);
+                mp_custom_music_play_idx(mp_custom.music_idx);
             }
             page_commit();
         } else if (key == MP_KEY_MENU) {
@@ -4040,6 +4039,7 @@ static void ble_book_end(void)
     }
     upload_end_session();
     rescan_books();
+    mp_custom_rescan_media();
     out[1] = MP_ST_OK;
     (void)mp_ble_notify(out, sizeof(out));
 
@@ -4087,6 +4087,7 @@ static void ble_book_delete(const mp_ble_req_t *req)
     }
     (void)mp_progress_save(idx, 0);
     rescan_books();
+    mp_custom_rescan_media();
     if (mp_app_state.screen == MP_SCREEN_SELECT) {
         if (s_done_n == 0) {
             mp_app_state.sel = 0;
@@ -4728,6 +4729,7 @@ void mp_app_ble_req(const mp_ble_req_t *req)
         } else {
             int rc = mp_store_compact();
             rescan_books();
+    mp_custom_rescan_media();
             reply_st(MP_OP_CATALOG_COMPACT, rc == 0 ? MP_ST_OK : MP_ST_FAIL);
         }
         break;
@@ -4827,11 +4829,17 @@ void mp_app_ble_req(const mp_ble_req_t *req)
     case 0x60:
     case 0x61:
     case 0x62:
-    case 0x63: {
+    case 0x63:
+    case 0x65:
+    case 0x66:
+    case 0x67: {
         uint8_t resp[220];
         uint16_t rlen = 0;
-        if (mp_custom_ble_probe(op, req->data, req->len, resp, sizeof(resp), &rlen) == 0 && rlen > 0) {
-            (void)mp_ble_notify(resp, rlen);
+        int rc = mp_custom_ble_probe(op, req->data, req->len, resp, sizeof(resp), &rlen);
+        if (rc == 0) {
+            if (rlen > 0) {
+                (void)mp_ble_notify(resp, rlen);
+            }
         } else {
             reply_st(op, MP_ST_FAIL);
         }
@@ -4947,7 +4955,7 @@ static void __attribute__((noreturn)) low_batt_shutdown(void)
     s_rtc.magic = MP_RTC_MAGIC;
     s_rtc.no_xtal32k = s_no_xtal32k;
     enter_ext1_deep_sleep((1ULL << BOARD_CHARGE_DET_GPIO) |
-                          (1ULL << BOARD_KEY_OK_GPIO));
+                          (1ULL << BOARD_KEY_NEXT_GPIO));
 }
 
 static bool low_batt_triggered(const power_status_t *p)
@@ -5035,7 +5043,8 @@ static uint8_t lock_deep_sleep_due(uint32_t now)
 {
     if (mp_app_state.screen != MP_SCREEN_LOCK || mp_app_state.lock_prompt ||
         mp_app_state.charge_popup || s_lock_ok_down ||
-        (input_mask() & (1u << BOARD_KEY_OK_GPIO)) != 0u ||
+        mp_custom.lock_show_time || mp_audio_is_playing() ||
+        (input_mask() & (1u << BOARD_KEY_NEXT_GPIO)) != 0u ||
         mp_app_state.uploading || mp_app_state.debug_mode ||
         mp_settings.ble_enabled || mp_ble_running() || mp_ble_connected()) {
         return 0;
@@ -5055,12 +5064,12 @@ static void lock_deep_sleep_enter(void)
     mp_app_flush_progress();
     clock_snapshot_save(false);
 
-    if (gpio_get_level(BOARD_KEY_OK_GPIO) == 0 ||
-        (input_mask() & (1u << BOARD_KEY_OK_GPIO)) != 0u) {
-        /* 落盘期间用户已按下确认键：立即放弃本次深睡，留在浅锁屏响应解锁。 */
+    if (gpio_get_level(BOARD_KEY_NEXT_GPIO) == 0 ||
+        (input_mask() & (1u << BOARD_KEY_NEXT_GPIO)) != 0u) {
+        /* 落盘期间用户已按下右键 ▶：立即放弃本次深睡，留在浅锁屏响应看时间/解锁。 */
         mp_app_state.lock_enter_ms = now_ms();
         mp_app_state.ble_off_ms = 0;
-        ESP_LOGI(TAG, "abort deep sleep: key held");
+        ESP_LOGI(TAG, "abort deep sleep: right key held");
         return;
     }
 
@@ -5072,18 +5081,18 @@ static void lock_deep_sleep_enter(void)
     s_rtc.no_xtal32k = s_no_xtal32k;
     s_rtc.char_pos = mp_app_state.char_pos;
 
+    mp_audio_shutdown();
     mp_ble_shutdown();
     display_sleep();
     if (mp_app_state.has_backlight) {
-        mp_audio_shutdown();
-    mp_backlight_deep_sleep();
+        mp_backlight_deep_sleep();
     }
     storage_unmount();
     sleep_hold_power_pins();
 
-    /* 避免确认键仍处于按下状态时直接触发 EXT1 立即唤醒。 */
+    /* 避免右键 ▶ 仍处于按下状态时直接触发 EXT1 立即唤醒。 */
     uint32_t wait = 0;
-    while (gpio_get_level(BOARD_KEY_OK_GPIO) == 0 && wait < 2000u) {
+    while (gpio_get_level(BOARD_KEY_NEXT_GPIO) == 0 && wait < 2000u) {
         vTaskDelay(pdMS_TO_TICKS(20));
         wait += 20u;
     }
@@ -5489,9 +5498,18 @@ void mp_app_boot(void)
     }
 
     rescan_books();
+    mp_custom_rescan_media();
     if (!ok) {
         s_error_kind = ERR_STORAGE;
         mp_app_state.screen = MP_SCREEN_ERROR;
+    } else if (s_woke_show_time) {
+        s_woke_show_time = 0;
+        load_lock_image();
+        mp_app_state.screen = MP_SCREEN_LOCK;
+        mp_app_state.lock_enter_ms = now_ms();
+        mp_custom.lock_show_time = 1;
+        uint32_t until = now_ms() + 5000u;
+        mp_custom.lock_time_until_ms = until ? until : 1u;
     } else if (s_woke_unlock) {
         s_woke_unlock = 0;
         if (s_rtc.magic == MP_RTC_MAGIC && s_rtc.locked_from_read &&
