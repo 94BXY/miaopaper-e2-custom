@@ -76,4 +76,5 @@
 ## 致谢与协议
 
 - 感谢上游开源项目 [ZhengXieGang/Miaopaper_e2_e2s](https://github.com/ZhengXieGang/Miaopaper_e2_e2s) 提供的底层驱动、双系统安全恢复与 BLE 传输基础。
+- **特别感谢社区贡献者 B站 `@不了解地`** 贡献 `v1.6.0`（固件 v95 / E2 工具箱 v26）大幅增强：新增工具/计时/游戏/休闲/诗书五大应用组（含深睡唤醒闹钟与 5 款墨水屏游戏）、10 槽壁纸与定时刷屏时钟、批量传书预检、音乐断点续播与 ~100 KB/s 高速传输等特性（完整包见 [v1.6.0 Release](https://github.com/94BXY/miaopaper-e2-custom/releases/tag/v1.6.0)）。
 - 本项目沿用 **GNU General Public License v3.0 (GPLv3)** 开源协议，详见 [LICENSE](LICENSE)。
