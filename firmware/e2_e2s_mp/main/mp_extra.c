@@ -860,7 +860,7 @@ static void render_calendar(uint8_t *fb, const mp_ui_state_t *st)
         int col = pos % 7, row = pos / 7;
         int x = x0 + col * cw, y = y0 + 14 + row * ch;
         bool today = (ex.year == st->year && ex.month == st->month && d == st->day);
-        char ds[4];
+        char ds[16];
         snprintf(ds, sizeof(ds), "%2d", d);
         if (today) {
             gfx_rect(fb, x + 3, y, 22, 12, 1);
@@ -1087,7 +1087,7 @@ static void render_extra(uint8_t *fb, const mp_ui_state_t *st)
     case MP_EX_MINES: render_mines(fb, st); break;
     case MP_EX_GOMOKU: render_gomoku(fb, st); break;
     case MP_EX_ANSWER: {
-        char idx[16];
+        char idx[32];
         snprintf(idx, sizeof(idx), "答案之书 %u/%u",
                  (unsigned)(ex.item % ARR_N(k_answers)) + 1u, (unsigned)ARR_N(k_answers));
         render_card(fb, st, "答案之书", k_answers[ex.item % ARR_N(k_answers)]);
