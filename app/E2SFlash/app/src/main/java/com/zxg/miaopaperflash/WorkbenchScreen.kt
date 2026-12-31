@@ -59,6 +59,9 @@ internal fun WorkbenchScreen(
     firmware: FirmwareInfo?,
     book: PreparedBook?,
     bookTitle: String,
+    bookQueueCount: Int,
+    musicQueueCount: Int,
+    lockSlot: Int,
     lockDraft: LockImageDraft?,
     transferMode: TransferMode,
     fontDraft: NamedDraft?,
@@ -85,6 +88,7 @@ internal fun WorkbenchScreen(
     onPickLockImage: () -> Unit,
     onEditLockImage: () -> Unit,
     onSendLockImage: () -> Unit,
+    onLockSlotChange: (Int) -> Unit,
     onPickMusic: () -> Unit,
     onSendMusic: () -> Unit,
     onPickVocab: () -> Unit,
@@ -301,6 +305,29 @@ internal fun WorkbenchScreen(
                 Text("选择一张图片，可调整抖动/对比度后上传到阅读器锁屏。", color = WbMuted, fontSize = 11.sp)
                 Spacer(Modifier.height(8.dp))
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("目标壁纸槽", color = WbMuted, fontSize = 11.sp)
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { onLockSlotChange((lockSlot + 9) % 10) },
+                    enabled = !state.busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp),
+                ) { Text("◀", fontSize = 12.sp) }
+                Text(
+                    " 壁纸 ${lockSlot + 1}/10 ",
+                    color = WbPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                OutlinedButton(
+                    onClick = { onLockSlotChange((lockSlot + 1) % 10) },
+                    enabled = !state.busy,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp),
+                ) { Text("▶", fontSize = 12.sp) }
+            }
+            Spacer(Modifier.height(6.dp))
             Row {
                 OutlinedButton(
                     onClick = onPickLockImage,
@@ -358,6 +385,14 @@ internal fun WorkbenchScreen(
                     color = WbMuted,
                     fontSize = 11.sp,
                     modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            if (bookQueueCount > 1) {
+                Text(
+                    "批量预检队列：共 $bookQueueCount 本（一次最多 10 本），上传时按文件名自动命名",
+                    color = WbPrimary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
             Spacer(Modifier.height(8.dp))
@@ -427,7 +462,7 @@ internal fun WorkbenchScreen(
 
         WorkbenchCard("媒体与语音模型") {
             MediaRow(
-                label = "音乐（4:1 压缩）",
+                label = if (musicQueueCount > 1) "音乐（4:1 压缩，队列 $musicQueueCount 首）" else "音乐（4:1 压缩）",
                 draft = musicDraft,
                 busy = state.busy,
                 enabled = target != null,

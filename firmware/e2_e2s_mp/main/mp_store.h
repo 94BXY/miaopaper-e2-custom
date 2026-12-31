@@ -44,8 +44,14 @@
 #define MP_READ_DIR_LANDSCAPE 0  /* 阅读方向：横屏（默认） */
 #define MP_READ_DIR_PORTRAIT  1  /* 阅读方向：竖屏（顺时针旋转 90 度阅读） */
 
-#define MP_WP_SLOT_COUNT      3  /* 固定 3 张锁屏壁纸槽 */
+#define MP_WP_SLOT_COUNT      10 /* 10 张锁屏壁纸槽（lock.bin / lock1..lock9.bin） */
 #define MP_CLOCK_STYLE_COUNT  5  /* 5 款锁屏时间样式 */
+#define MP_WP_MODE_FIXED      0  /* 壁纸固定 */
+#define MP_WP_MODE_SEQ        1  /* 壁纸顺序轮换 */
+#define MP_WP_MODE_RAND       2  /* 壁纸随机轮换 */
+#define MP_LOCK_REFRESH_OFF   0  /* 锁屏定时刷新：关 */
+#define MP_LOCK_REFRESH_10M   1  /* 每 10 分钟 */
+#define MP_LOCK_REFRESH_30M   2  /* 每半小时 */
 #define MP_VOCAB_MODE_EN2CN   0  /* 看英想中 */
 #define MP_VOCAB_MODE_CN2EN   1  /* 看中想英 */
 
@@ -70,6 +76,11 @@ typedef struct {
     uint8_t active_wp_slot;    /* 当前启用壁纸槽：0..2 */
     uint8_t vocab_mode;        /* 背词模式：0=看英想中, 1=看中想英 */
     uint8_t tts_speed;         /* 朗读语速：0..5（0 原声最慢，5 最快；默认 4） */
+    uint8_t wp_mode;           /* 壁纸轮换：0=固定 1=顺序 2=随机 */
+    uint8_t lock_refresh;      /* 锁屏定时刷新：0=关 1=每10分钟 2=每半小时 */
+    uint8_t alarm_enabled;     /* 闹钟开关 */
+    uint8_t alarm_hour;        /* 闹钟时 0..23 */
+    uint8_t alarm_min;         /* 闹钟分 0..59 */
 } mp_settings_t;
 
 typedef struct {
@@ -107,10 +118,11 @@ int mp_store_compact(void);
 int mp_store_read_book(uint16_t idx, uint32_t off, void *buf, size_t len);
 uint32_t mp_store_book_size(uint16_t idx);
 
-/* 锁屏图（支持 3 个独立槽位 0..2；旧接口默认操作 active_wp_slot）。 */
+/* 锁屏图（支持 10 个独立槽位 0..9；旧接口默认操作 active_wp_slot）。 */
 bool mp_store_lock_valid(void);
 bool mp_store_lock_valid_slot(uint8_t slot);
 int mp_store_lock_begin(void);
+int mp_store_lock_begin_slot(uint8_t slot);
 int mp_store_lock_write(uint32_t off, const void *buf, size_t len);
 int mp_store_lock_finish(void);
 int mp_store_lock_read(uint8_t *buf, size_t len);

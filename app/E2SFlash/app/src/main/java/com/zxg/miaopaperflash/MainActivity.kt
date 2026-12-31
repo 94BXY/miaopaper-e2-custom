@@ -196,6 +196,9 @@ class MainActivity : ComponentActivity() {
     private val firmware = mutableStateOf<FirmwareInfo?>(null)
     private val bookDraft = mutableStateOf<PreparedBook?>(null)
     private val bookTitle = mutableStateOf("")
+    private val bookQueue = mutableStateOf<List<PreparedBook>>(emptyList())
+    private val musicQueue = mutableStateOf<List<NamedDraft>>(emptyList())
+    private val lockSlot = mutableStateOf(0)
     private val lockDraft = mutableStateOf<LockImageDraft?>(null)
     private val lockEditor = mutableStateOf<LockEditorSession?>(null)
     private val stockProbeSummary = mutableStateOf<String?>(null)
@@ -225,8 +228,8 @@ class MainActivity : ComponentActivity() {
         if (uri != null) loadFirmware(uri)
     }
 
-    private val pickBook = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadBook(uri)
+    private val pickBook = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris != null && uris.isNotEmpty()) loadBooks(uris)
     }
 
     private val pickAudio = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -253,8 +256,12 @@ class MainActivity : ComponentActivity() {
         if (uri != null) fontDraft.value = NamedDraft(displayName(uri, "font.bin"), uri)
     }
 
-    private val pickMusic = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) musicDraft.value = NamedDraft(displayName(uri, "music.wav"), uri)
+    private val pickMusic = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris != null && uris.isNotEmpty()) {
+            val list = uris.take(10).map { NamedDraft(displayName(it, "music.wav"), it) }
+            musicQueue.value = list
+            musicDraft.value = list.firstOrNull()
+        }
     }
 
     private val pickVocabFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -348,6 +355,9 @@ class MainActivity : ComponentActivity() {
                         firmware = firmware.value,
                         book = bookDraft.value,
                         bookTitle = bookTitle.value,
+                        bookQueueCount = bookQueue.value.size,
+                        musicQueueCount = musicQueue.value.size,
+                        lockSlot = lockSlot.value,
                         lockDraft = lockDraft.value,
                         transferMode = transferMode.value,
                         fontDraft = fontDraft.value,
@@ -400,6 +410,7 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendLockImage = { startSendLockImage() },
+                        onLockSlotChange = { lockSlot.value = it },
                         onPickMusic = { launchDocumentPicker(pickMusic, arrayOf("audio/*", "*/*")) },
                         onSendMusic = { startSendMusic() },
                         onPickVocab = { launchDocumentPicker(pickVocabFile, arrayOf("text/*", "*/*")) },
@@ -640,6 +651,17 @@ class MainActivity : ComponentActivity() {
                 stage(title = title, detail = detail, progress = progress)
             }
             AppLog.i("FLASH", "阅读器 OTA 完成 verified=${res.verified} title=${res.title} detail=${res.detail}")
+            if (res.verified) {
+                /* 刷机完成后自动对时（设备重启后重新建链，失败不影响刷机结果）。 */
+                try {
+                    stage("同步设备时间…", "等待设备重启")
+                    Thread.sleep(1500)
+                    ReaderTransfer.syncTime(applicationContext, selected.device) { _, _, _ -> }
+                    AppLog.i("FLASH", "刷机后自动对时成功")
+                } catch (e: Exception) {
+                    AppLog.w("FLASH", "刷机后自动对时失败（忽略）", e)
+                }
+            }
             return if (res.verified) {
                 UiState(title = res.title, detail = res.detail, tone = Tone.SUCCESS)
             } else {
@@ -705,37 +727,31 @@ class MainActivity : ComponentActivity() {
             return@withPermissions
         }
         if (!working.compareAndSet(false, true)) return@withPermissions
+        val queue = bookQueue.value.ifEmpty { listOf(book) }.take(10)
         val chosenTitle = bookTitle.value.trim().ifEmpty { book.defaultTitle }
-        val titleBytes = TransferMedia.encodeBookTitle(chosenTitle)
-        AppLog.i(
-            "BOOK",
-            "准备发送电子书 target=${dev.name} addr=${AppLog.maskAddress(dev.device.address)} titleBytes=${titleBytes.size} size=${book.bytes.size} enc=${book.enc}",
-        )
         val mode = transferMode.value
         launch("E2-BOOK") {
-            if (mode == TransferMode.WIFI) {
-                WifiTransfer.uploadBook(
-                    applicationContext,
-                    dev.device,
-                    titleBytes,
-                    book.bytes,
-                    book.enc,
-                    wifiListener(),
+            var done = 0
+            for ((i, b) in queue.withIndex()) {
+                val title = if (queue.size == 1) chosenTitle else b.defaultTitle
+                val titleBytes = TransferMedia.encodeBookTitle(title)
+                AppLog.i(
+                    "BOOK",
+                    "准备发送电子书 ${i + 1}/${queue.size} target=${dev.name} addr=${AppLog.maskAddress(dev.device.address)} titleBytes=${titleBytes.size} size=${b.bytes.size} enc=${b.enc}",
                 )
-            } else {
-                ReaderTransfer.uploadBook(
-                    applicationContext,
-                    dev.device,
-                    titleBytes,
-                    book.bytes,
-                    book.enc,
-                ) { title, detail, progress ->
-                    stage(title = title, detail = detail, progress = progress)
+                stage("上传电子书 ${i + 1}/${queue.size}…", title)
+                if (mode == TransferMode.WIFI) {
+                    WifiTransfer.uploadBook(applicationContext, dev.device, titleBytes, b.bytes, b.enc, wifiListener())
+                } else {
+                    ReaderTransfer.uploadBook(applicationContext, dev.device, titleBytes, b.bytes, b.enc) { t, d, p ->
+                        stage("${i + 1}/${queue.size} $t", d, p)
+                    }
                 }
+                done++
             }
             UiState(
                 title = "电子书已发送",
-                detail = "$chosenTitle · ${formatSize(book.bytes.size)} · ${mode.label}",
+                detail = "共 $done 本 · ${mode.label}",
                 tone = Tone.SUCCESS,
             )
         }
@@ -760,19 +776,22 @@ class MainActivity : ComponentActivity() {
             "准备发送锁屏图 target=${dev.name} addr=${AppLog.maskAddress(dev.device.address)} payload=${payload.size} B",
         )
         val mode = transferMode.value
+        val slot = lockSlot.value.coerceIn(0, 9)
         launch("E2-LOCK") {
             if (mode == TransferMode.WIFI) {
-                WifiTransfer.uploadLockImage(applicationContext, dev.device, payload, wifiListener())
+                WifiTransfer.uploadLockImage(applicationContext, dev.device, payload, wifiListener(), slot)
             } else {
                 ReaderTransfer.uploadLockImage(
                     applicationContext,
                     dev.device,
                     payload,
-                ) { title, detail, progress ->
-                    stage(title = title, detail = detail, progress = progress)
-                }
+                    { title, detail, progress ->
+                        stage(title = title, detail = detail, progress = progress)
+                    },
+                    slot,
+                )
             }
-            UiState(title = "锁屏图已更新", detail = "传输方式：${mode.label}", tone = Tone.SUCCESS)
+            UiState(title = "锁屏图已更新", detail = "壁纸${slot + 1} · 传输方式：${mode.label}", tone = Tone.SUCCESS)
         }
     }
 
@@ -873,20 +892,27 @@ class MainActivity : ComponentActivity() {
             return@withPermissions
         }
         if (!working.compareAndSet(false, true)) return@withPermissions
+        val queue = musicQueue.value.ifEmpty { listOf(draft) }.take(10)
         val mode = transferMode.value
         launch("E2-MUSIC") {
-            stage("压缩音频为 4:1 高速格式…", draft.name)
-            val ima = AudioConverter.toMono16kIma(applicationContext, draft.uri)
-            val base = draft.name.substringBeforeLast('.')
-            val targetName = "$base.ima"
-            if (mode == TransferMode.WIFI) {
-                WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, wifiListener())
-            } else {
-                ReaderTransfer.uploadCustomFile(
-                    applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, "高速上传音乐",
-                ) { title, detail, progress -> stage(title, detail, progress) }
+            var done = 0
+            var totalKb = 0
+            for ((i, item) in queue.withIndex()) {
+                stage("压缩音频 ${i + 1}/${queue.size}…", item.name)
+                val ima = AudioConverter.toMono16kIma(applicationContext, item.uri)
+                val base = item.name.substringBeforeLast('.')
+                val targetName = "$base.ima"
+                if (mode == TransferMode.WIFI) {
+                    WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, wifiListener())
+                } else {
+                    ReaderTransfer.uploadCustomFile(
+                        applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, "高速上传音乐 ${i + 1}/${queue.size}",
+                    ) { title, detail, progress -> stage("${i + 1}/${queue.size} $title", detail, progress) }
+                }
+                done++
+                totalKb += (ima.size + 1023) / 1024
             }
-            UiState(title = "音乐上传成功", detail = "$targetName (${(ima.size + 1023) / 1024} KB) · ${mode.label}", tone = Tone.SUCCESS)
+            UiState(title = "音乐上传成功", detail = "共 $done 首 · ${totalKb} KB · ${mode.label}", tone = Tone.SUCCESS)
         }
     }
 
@@ -1130,29 +1156,43 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun loadBook(uri: Uri) {
+    private fun loadBooks(uris: List<Uri>) {
         if (!working.compareAndSet(false, true)) return
         launch("E2-LOADBOOK") {
-            stage("解析电子书…")
-            val name = displayName(uri, "book.txt")
-            val raw = readUriBytes(uri, TransferMedia.MAX_BOOK_BYTES * 4)
-            val prepared = if (name.lowercase().endsWith(".epub")) {
-                stage("解析 EPUB 章节…")
-                val plain = EpubConverter.toPlainText(raw)
-                val txtName = name.substringBeforeLast('.') + ".txt"
-                TransferMedia.prepareTxtBook(txtName, plain)
-            } else {
-                TransferMedia.prepareTxtBook(name, raw)
+            val list = mutableListOf<PreparedBook>()
+            val maxN = minOf(uris.size, 10)
+            for (i in 0 until maxN) {
+                val uri = uris[i]
+                val name = displayName(uri, "book.txt")
+                stage("解析电子书 ${i + 1}/$maxN…", name)
+                val raw = readUriBytes(uri, TransferMedia.MAX_BOOK_BYTES * 4)
+                if (raw.isEmpty()) continue
+                val prepared = if (name.lowercase().endsWith(".epub")) {
+                    stage("解析 EPUB 章节…", name)
+                    val plain = EpubConverter.toPlainText(raw)
+                    TransferMedia.prepareTxtBook(name.substringBeforeLast('.') + ".txt", plain)
+                } else {
+                    TransferMedia.prepareTxtBook(name, raw)
+                }
+                if (prepared.bytes.isEmpty()) continue
+                AppLog.i(
+                    "BOOK",
+                    "加载电子书成功 file=$name srcEnc=${prepared.sourceEncoding} raw=${raw.size} B out=${prepared.bytes.size} B enc=${prepared.enc}",
+                )
+                list.add(prepared)
             }
-            AppLog.i(
-                "BOOK",
-                "加载电子书成功 file=$name srcEnc=${prepared.sourceEncoding} raw=${raw.size} B out=${prepared.bytes.size} B enc=${prepared.enc}",
-            )
             main.post {
-                bookDraft.value = prepared
-                bookTitle.value = prepared.defaultTitle
+                bookQueue.value = list
+                if (list.isNotEmpty()) {
+                    bookDraft.value = list[0]
+                    bookTitle.value = list[0].defaultTitle
+                }
             }
-            UiState()
+            UiState(
+                title = "已预检 ${list.size} 本电子书",
+                detail = if (uris.size > 10) "一次最多 10 本，已取前 10 本" else "可修改首本书名后点击上传",
+                tone = if (list.isEmpty()) Tone.WARNING else Tone.SUCCESS,
+            )
         }
     }
 

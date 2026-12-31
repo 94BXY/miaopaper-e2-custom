@@ -31,6 +31,7 @@
 
 #include "mp_app.h"
 #include "mp_ble.h"
+#include "mp_store.h"
 #include "mp_ltvox.h"
 #include "rc_common.h"
 
@@ -396,6 +397,10 @@ static esp_err_t handle_upload(httpd_req_t *req, uint8_t type)
     } else if (type == 2) {
         if (clen != (int64_t)MP_BLE_LOCK_BYTES) {
             return send_result(req, MP_ST_BAD_PARAM, 0, false);
+        }
+        char slots[8];
+        if (query_param(req, "slot", slots, sizeof(slots))) {
+            desc.dir_id = (uint8_t)(strtoul(slots, NULL, 10) % MP_WP_SLOT_COUNT);
         }
     } else if (type == 3) {
         char dirs[24];

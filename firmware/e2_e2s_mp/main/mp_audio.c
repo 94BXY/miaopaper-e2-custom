@@ -68,6 +68,9 @@ static uint8_t s_req_track;
 static bool s_req_loop;
 static mp_audio_tts_pull_t s_req_pull;
 static void *s_req_ctx;
+static uint32_t s_req_start_ms;
+static volatile uint32_t s_pos_ms;
+static volatile uint32_t s_dur_ms;
 
 #ifdef CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_pm_lock;
@@ -392,12 +395,24 @@ static bool play_ima4_file(FILE *fp, const uint8_t hdr[16], bool loop)
         fclose(fp);
         return false;
     }
+    fseek(fp, 0, SEEK_END);
+    long fsz = ftell(fp);
+    uint32_t data_bytes = (fsz > 16) ? (uint32_t)(fsz - 16) : 0u;
+    s_dur_ms = (uint32_t)(((uint64_t)data_bytes * 4u * 1000u) / rate);
+    uint32_t skip = (uint32_t)(((uint64_t)s_req_start_ms * rate) / 4000u);
+    if (skip > data_bytes) skip = 0;
+    bool first = true;
     do {
-        fseek(fp, 16, SEEK_SET);
+        uint32_t off_bytes = first ? skip : 0u;
+        first = false;
+        fseek(fp, (long)(16u + off_bytes), SEEK_SET);
         int32_t pred = 0, idx = 0;
+        uint32_t done_bytes = off_bytes;
         while (!s_abort) {
             size_t got = fread(s_ima_in_buf, 1, sizeof(s_ima_in_buf), fp);
             if (got == 0) break;
+            done_bytes += (uint32_t)got;
+            s_pos_ms = (uint32_t)(((uint64_t)done_bytes * 4u * 1000u) / rate);
             size_t oi = 0;
             for (size_t i = 0; i < got; i++) {
                 uint8_t b = s_ima_in_buf[i];
@@ -468,15 +483,27 @@ static bool play_wav_file(const char *path, bool loop)
         return false;
     }
 
+    uint32_t bps = (uint32_t)channels * 2u;
+    uint32_t frames = data_len / bps;
+    s_dur_ms = (uint32_t)(((uint64_t)frames * 1000u) / rate);
+    uint32_t skip = (uint32_t)(((uint64_t)s_req_start_ms * rate) / 1000u);
+    if (skip >= frames) skip = 0;
+    skip *= bps;
+    bool first = true;
     do {
-        fseek(fp, (long)data_off, SEEK_SET);
-        uint32_t rem = data_len;
+        uint32_t start = first ? skip : 0u;
+        first = false;
+        fseek(fp, (long)(data_off + start), SEEK_SET);
+        uint32_t rem = data_len - start;
+        uint32_t done = start;
         while (rem > 0 && !s_abort) {
             uint32_t want = (channels == 1) ? 512u : 1024u;
             if (want > rem) want = rem;
             size_t got = fread(s_wav_in_buf, 1, want, fp);
             if (got == 0) break;
             rem -= (uint32_t)got;
+            done += (uint32_t)got;
+            s_pos_ms = (uint32_t)(((uint64_t)(done / bps) * 1000u) / rate);
 
             size_t written = 0;
             if (channels == 2) {
@@ -542,6 +569,7 @@ static void mp_audio_task(void *arg)
         bool loop = false;
         mp_audio_tts_pull_t pull = NULL;
         void *pull_ctx = NULL;
+        uint32_t start_ms = 0;
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         cmd = s_req_cmd;
@@ -551,6 +579,8 @@ static void mp_audio_task(void *arg)
         loop = s_req_loop;
         pull = s_req_pull;
         pull_ctx = s_req_ctx;
+        start_ms = s_req_start_ms;
+        s_req_start_ms = 0;
         s_abort = false;
         xSemaphoreGive(s_lock);
 
@@ -560,6 +590,9 @@ static void mp_audio_task(void *arg)
         }
 
         s_playing = true;
+        s_pos_ms = start_ms;
+        s_dur_ms = 0;
+        s_req_start_ms = start_ms;
         mp_diag("aud cmd=%d pull=%d", (int)cmd, pull != NULL ? 1 : 0);
         if (cmd == AUD_CMD_WAV) {
             if (!play_wav_file(path, loop) && !s_abort) {
@@ -701,11 +734,12 @@ fail:
     return false;
 }
 
-static void dispatch_cmd(aud_cmd_t cmd, const char *path, uint8_t track, bool loop)
+static void dispatch_cmd_start(aud_cmd_t cmd, const char *path, uint8_t track, bool loop, uint32_t start_ms)
 {
     if (!mp_audio_init() || !s_task) return;
     s_abort = true;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_req_start_ms = start_ms;
     s_req_cmd = cmd;
     if (path) {
         snprintf(s_req_path, sizeof(s_req_path), "%s", path);
@@ -718,11 +752,31 @@ static void dispatch_cmd(aud_cmd_t cmd, const char *path, uint8_t track, bool lo
     xTaskNotifyGive(s_task);
 }
 
+static void dispatch_cmd(aud_cmd_t cmd, const char *path, uint8_t track, bool loop)
+{
+    dispatch_cmd_start(cmd, path, track, loop, 0);
+}
+
 bool mp_audio_play_wav(const char *path, bool loop)
 {
+    return mp_audio_play_wav_at(path, loop, 0);
+}
+
+bool mp_audio_play_wav_at(const char *path, bool loop, uint32_t start_ms)
+{
     if (!path || !path[0]) return false;
-    dispatch_cmd(AUD_CMD_WAV, path, 0, loop);
+    dispatch_cmd_start(AUD_CMD_WAV, path, 0, loop, start_ms);
     return s_hw_ok;
+}
+
+uint32_t mp_audio_pos_ms(void)
+{
+    return s_pos_ms;
+}
+
+uint32_t mp_audio_dur_ms(void)
+{
+    return s_dur_ms;
 }
 
 bool mp_audio_play_tts(mp_audio_tts_pull_t pull, void *ctx)

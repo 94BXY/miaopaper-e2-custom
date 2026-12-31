@@ -52,6 +52,7 @@
 #include "mp_backlight.h"
 #include "mp_clock_hw.h"
 #include "mp_custom.h"
+#include "mp_extra.h"
 #include "mp_guard.h"
 #include "mp_hints.h"
 #include "mp_ltvox.h"
@@ -106,6 +107,7 @@ static const char *const k_week_cn[8] = {"", "周一", "周二", "周三",
 static uint8_t s_fb[MP_FB_BYTES];
 static uint8_t s_lock_img[MP_BLE_LOCK_BYTES];
 static uint8_t s_lock_valid;
+static uint8_t s_lock_up_slot;   /* 本次锁屏图上传的目标壁纸槽 0..9 */
 
 /* 视图模型（~800 B，静态以避免吃主任务栈）。 */
 static mp_ui_state_t s_ui;
@@ -191,6 +193,8 @@ static uint8_t s_no_xtal32k;           /* 缓存本机是否确认缺少外部 3
 static uint8_t s_woke_unlock;          /* 本次冷启动是否通过长按 ▶ 从锁屏深睡成功解锁 */
 static uint8_t s_woke_show_time;       /* 本次冷启动是否通过短按 ▶ 从锁屏深睡唤醒看时间 */
 static uint8_t s_woke_charge;          /* 本次冷启动是否由插充电器 EXT1 唤醒 */
+static uint8_t s_woke_timer;           /* 本次冷启动是否由 RTC 定时唤醒（锁屏刷新/闹钟） */
+static uint8_t s_woke_alarm;           /* 定时唤醒时是否命中闹钟 */
 static uint32_t s_clock_saved_unix;    /* 上次写入 /sdcard/mp/clock.bin 的时间戳 */
 /* RTC 慢时钟运行期周期重校准：无外部 32k 晶振时内部 RC 随温度漂移，
  * 定期用 1024 周期重校可抑制走时误差（原厂同为 1024 周期校准）。 */
@@ -370,8 +374,9 @@ static uint64_t sleep_lock_wake_mask(void)
     return mask;
 }
 
-/* 配置 EXT1 低电平唤醒并进入 deep sleep（永不返回）。 */
-static void __attribute__((noreturn)) enter_ext1_deep_sleep(uint64_t wake_mask)
+/* 配置 EXT1 低电平唤醒并进入 deep sleep（永不返回）。
+ * timer_s > 0 时同时启用 RTC 定时唤醒（锁屏定时刷新 / 闹钟）。 */
+static void __attribute__((noreturn)) enter_ext1_deep_sleep(uint64_t wake_mask, uint32_t timer_s)
 {
     if (wake_mask & (1ULL << BOARD_CHARGE_DET_GPIO)) {
         (void)rtc_gpio_hold_dis(BOARD_CHARGE_DET_GPIO);
@@ -403,6 +408,9 @@ static void __attribute__((noreturn)) enter_ext1_deep_sleep(uint64_t wake_mask)
     (void)esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL32K, ESP_PD_OPTION_ON);
 #endif
     (void)esp_sleep_enable_ext1_wakeup_io(wake_mask, ESP_EXT1_WAKEUP_ANY_LOW);
+    if (timer_s > 0u) {
+        (void)esp_sleep_enable_timer_wakeup((uint64_t)timer_s * 1000000ULL);
+    }
     esp_deep_sleep_start();
 }
 
@@ -426,6 +434,8 @@ void mp_app_early_wake_check(void)
     s_woke_unlock = 0;
     s_woke_show_time = 0;
     s_woke_charge = 0;
+    s_woke_timer = 0;
+    s_woke_alarm = 0;
 
     /* 插充电线触发 EXT1 唤醒（无论来自锁屏深睡还是低电深睡）：直接放行开机并弹充电弹窗。 */
     if (ext1 & (1ULL << BOARD_CHARGE_DET_GPIO)) {
@@ -469,6 +479,15 @@ void mp_app_early_wake_check(void)
         } else {
             s_woke_show_time = 1;
         }
+        return;
+    }
+
+    /* RTC 定时唤醒（锁屏定时刷新 / 闹钟）：显示锁屏时钟 5 秒后自动回壁纸再睡。 */
+    if ((causes & (1UL << ESP_SLEEP_WAKEUP_TIMER)) &&
+        s_rtc.magic == MP_RTC_MAGIC && s_rtc.deep_locked) {
+        s_rtc.deep_locked = 0;
+        s_woke_timer = 1;
+        s_woke_show_time = 1;
         return;
     }
 
@@ -2680,6 +2699,7 @@ static void lock_enter(void)
     if (mp_app_state.has_backlight) {
         mp_backlight_suspend();       /* 锁屏关闭背光待机省电 */
     }
+    mp_custom_wp_rotate();            /* 顺序/随机壁纸轮换 */
     load_lock_image();
     mp_app_state.screen = MP_SCREEN_LOCK;
     s_read_tracking = 0;
@@ -3777,6 +3797,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
     mp_custom_rescan_media();
                 go_screen(s_done_n ? MP_SCREEN_SELECT : MP_SCREEN_EMPTY, 0);
             } else if (mp_custom.home_sel == 2u) {
+                mp_custom_music_resume_restore();
                 go_screen(MP_SCREEN_MUSIC_LIST, 0);
             } else {
                 go_screen(MP_SCREEN_SETTINGS, 0);
@@ -3790,27 +3811,33 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
         }
         return true;
 
-    case MP_SCREEN_TOOLBOX:
+    case MP_SCREEN_TOOLBOX: {
+        const int tb_total = 23;
         if (key == MP_KEY_LEFT) {
-            mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + 2u) % 3u);
+            mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + tb_total - 1) % tb_total);
             page_commit();
         } else if (key == MP_KEY_RIGHT) {
-            mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + 1u) % 3u);
+            mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + 1) % tb_total);
             page_commit();
         } else if (key == MP_KEY_OK) {
-            if (mp_custom.toolbox_sel == 0u) {
+            uint8_t s = mp_custom.toolbox_sel % tb_total;
+            if (s == 0u) {
                 go_screen(MP_SCREEN_VOCAB_BOOKS, 0);
-            } else if (mp_custom.toolbox_sel == 1u) {
+            } else if (s == 1u) {
                 mp_custom_pomo_enter();
                 go_screen(MP_SCREEN_POMODORO, 0);
-            } else {
+            } else if (s == 2u) {
                 mp_custom_calc_enter();
                 go_screen(MP_SCREEN_CALCULATOR, 0);
+            } else {
+                mp_extra_enter((uint8_t)(s - 3u));
+                go_screen(MP_SCREEN_EXTRA, 0);
             }
         } else if (key == MP_KEY_CANCEL) {
             go_screen(MP_SCREEN_HOME, 0);
         }
         return true;
+    }
 
     case MP_SCREEN_VOCAB_BOOKS: {
         uint8_t tot = (uint8_t)(mp_custom_vocab_book_count() + 1u);
@@ -3977,12 +4004,14 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                     mp_audio_set_volume(mp_custom.music_volume);
                     mp_custom_music_play_idx(mp_custom.music_idx);
                 } else {
+                    mp_custom_music_resume_save();
                     mp_audio_stop();
                 }
             }
             page_commit();
         } else if (key == MP_KEY_CANCEL) {
             if (n > 0u) {
+                if (mp_custom.music_playing) mp_custom_music_resume_save();
                 mp_custom.music_idx = (uint8_t)((mp_custom.music_idx + (is_long ? (n - 1u) : 1u)) % n);
                 mp_custom.music_sel = mp_custom.music_idx;
                 if (mp_custom.music_playing) {
@@ -3992,6 +4021,7 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 page_commit();
             }
         } else if (key == MP_KEY_MENU) {
+            if (mp_custom.music_playing) mp_custom_music_resume_save();
             go_screen(MP_SCREEN_MUSIC_LIST, 0);
         }
         return true;
@@ -4050,6 +4080,15 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
             go_screen(MP_SCREEN_TOOLBOX, 0);
         } else {
             mp_custom_calc_key(key, is_long);
+            page_commit();
+        }
+        return true;
+
+    case MP_SCREEN_EXTRA:
+        if (key == MP_KEY_CANCEL && is_long) {
+            go_screen(MP_SCREEN_TOOLBOX, 0);
+        } else {
+            mp_extra_key(key, is_long);
             page_commit();
         }
         return true;
@@ -4772,10 +4811,13 @@ static void ble_lock_begin(const mp_ble_req_t *req)
         reply_st(MP_OP_LOCK_BEGIN, MP_ST_BUSY);
         return;
     }
-    if (!mp_app_state.storage_ok || mp_store_lock_begin() != 0) {
+    uint8_t slot = (req->len >= 4u) ? (uint8_t)(req->data[3] % MP_WP_SLOT_COUNT)
+                                    : (uint8_t)(mp_settings.active_wp_slot % MP_WP_SLOT_COUNT);
+    if (!mp_app_state.storage_ok || mp_store_lock_begin_slot(slot) != 0) {
         reply_st(MP_OP_LOCK_BEGIN, MP_ST_FAIL);
         return;
     }
+    s_lock_up_slot = slot;
     s_up_kind = UP_LOCK;
     s_up_slot = MP_SLOT_INVALID;
     s_up_written = 0;
@@ -4815,9 +4857,10 @@ static void ble_lock_end(void)
         return;
     }
     if (mp_store_lock_finish() == 0) {
-        /* 0x33 走 RAM 缓存：不重载的话同一连接内还会回上传前的旧图，
-         * 而 0x19 已按磁盘标志报 lock_ok=1。 */
-        load_lock_image();
+        /* 仅当写入的是当前启用槽时才刷新 RAM 缓存。 */
+        if (s_lock_up_slot == mp_settings.active_wp_slot) {
+            load_lock_image();
+        }
         upload_end_session();
         reply_st(MP_OP_LOCK_END, MP_ST_OK);
         return;
@@ -4931,9 +4974,11 @@ int mp_app_wifi_up_begin(const mp_wifi_up_desc_t *d)
         s_up_kind = UP_FONT;
         s_up_slot = MP_SLOT_INVALID;
     } else if (d->type == 2u) {
-        if (total != MP_BLE_LOCK_BYTES || mp_store_lock_begin() != 0) {
+        uint8_t slot = (uint8_t)(d->dir_id % MP_WP_SLOT_COUNT);
+        if (total != MP_BLE_LOCK_BYTES || mp_store_lock_begin_slot(slot) != 0) {
             return MP_ST_FAIL;
         }
+        s_lock_up_slot = slot;
         s_up_kind = UP_LOCK;
         s_up_slot = MP_SLOT_INVALID;
     } else if (d->type == 3u) {
@@ -5038,7 +5083,9 @@ int mp_app_wifi_up_end(void)
     }
     if (kind == UP_LOCK) {
         if (mp_store_lock_finish() == 0) {
-            load_lock_image();
+            if (s_lock_up_slot == mp_settings.active_wp_slot) {
+                load_lock_image();
+            }
             upload_end_session();
             return MP_ST_OK;
         }
@@ -5791,7 +5838,7 @@ static void __attribute__((noreturn)) low_batt_shutdown(void)
     s_rtc.magic = MP_RTC_MAGIC;
     s_rtc.no_xtal32k = s_no_xtal32k;
     enter_ext1_deep_sleep((1ULL << BOARD_CHARGE_DET_GPIO) |
-                          (1ULL << BOARD_KEY_NEXT_GPIO));
+                          (1ULL << BOARD_KEY_NEXT_GPIO), 0u);
 }
 
 static bool low_batt_triggered(const power_status_t *p)
@@ -5882,7 +5929,7 @@ static uint8_t lock_deep_sleep_due(uint32_t now)
 {
     if (mp_app_state.screen != MP_SCREEN_LOCK || mp_app_state.lock_prompt ||
         mp_app_state.charge_popup || s_lock_ok_down ||
-        mp_custom.lock_show_time || mp_audio_is_playing() ||
+        mp_custom.lock_show_time || mp_audio_is_playing() || mp_extra_busy() ||
         (input_mask() & (1u << BOARD_KEY_NEXT_GPIO)) != 0u ||
         mp_app_state.uploading || mp_app_state.debug_mode ||
         mp_settings.ble_enabled || mp_ble_running() || mp_ble_connected() ||
@@ -5895,6 +5942,23 @@ static uint8_t lock_deep_sleep_due(uint32_t now)
     }
     return (uint32_t)(now - mp_app_state.lock_enter_ms) >=
            MP_LOCK_SLEEP_GRACE_MS;
+}
+
+/* 计算下一次深睡定时唤醒秒数：闹钟优先，其次锁屏定时刷新（10/30 分钟）。 */
+static uint32_t deep_sleep_timer_s(void)
+{
+    if (mp_settings.alarm_enabled) {
+        int now_min = (int)mp_app_state.hour * 60 + (int)mp_app_state.min;
+        int alarm_min = (int)mp_settings.alarm_hour * 60 + (int)mp_settings.alarm_min;
+        int diff = alarm_min - now_min;
+        if (diff <= 0) diff += 24 * 60;
+        uint32_t secs = (uint32_t)diff * 60u;
+        if (secs < 30u) secs = 30u;
+        return secs;
+    }
+    if (mp_settings.lock_refresh == MP_LOCK_REFRESH_10M) return 600u;
+    if (mp_settings.lock_refresh == MP_LOCK_REFRESH_30M) return 1800u;
+    return 0u;
 }
 
 /* 锁屏后无蓝牙时进入超低功耗 deep sleep：完整保存状态与引脚锁存，保留电子纸画面。 */
@@ -5940,10 +6004,11 @@ static void lock_deep_sleep_enter(void)
     vTaskDelay(pdMS_TO_TICKS(100));
 
     uint64_t wake_mask = sleep_lock_wake_mask();
-    ESP_LOGI(TAG, "enter lock deep sleep (wake_mask=0x%llx)",
-             (unsigned long long)wake_mask);
+    uint32_t timer_s = deep_sleep_timer_s();
+    ESP_LOGI(TAG, "enter lock deep sleep (wake_mask=0x%llx timer=%us)",
+             (unsigned long long)wake_mask, (unsigned)timer_s);
     /* esp_deep_sleep_start() 内部会自动单次锚定活跃期走时至硬件 RTC，此处禁止重复调用同步。 */
-    enter_ext1_deep_sleep(wake_mask);
+    enter_ext1_deep_sleep(wake_mask, timer_s);
 }
 
 /* 消费 GPIO5 充电插拔跳变：插入弹出 5 秒充电提示并点亮状态栏小闪电，拔出立即消除。 */
@@ -6160,6 +6225,9 @@ void mp_app_tick(uint32_t now)
     ble_auto_off_check(now);
     mp_wifi_tick(now);
     if (mp_app_state.screen == MP_SCREEN_POMODORO && mp_custom_pomo_tick(now)) {
+        page_commit();
+    }
+    if (mp_app_state.screen == MP_SCREEN_EXTRA && mp_extra_tick(now)) {
         page_commit();
     }
 
@@ -6418,6 +6486,14 @@ void mp_app_boot(void)
         mp_custom.lock_show_time = 1;
         uint32_t until = now_ms() + 5000u;
         mp_custom.lock_time_until_ms = until ? until : 1u;
+        if (s_woke_timer) {
+            s_woke_timer = 0;
+            if (mp_settings.alarm_enabled &&
+                mp_app_state.hour == mp_settings.alarm_hour &&
+                mp_app_state.min == mp_settings.alarm_min) {
+                s_woke_alarm = 1;
+            }
+        }
     } else if (s_woke_unlock) {
         s_woke_unlock = 0;
         if (s_rtc.magic == MP_RTC_MAGIC && s_rtc.locked_from_read &&
@@ -6457,6 +6533,11 @@ void mp_app_boot(void)
     mp_backlight_hint_present(rtc_had_bl);
     (void)mp_backlight_init(mp_settings.backlight_level);
     mp_app_state.has_backlight = (mp_backlight_supported() || rtc_had_bl) ? 1u : 0u;
+
+    if (s_woke_alarm) {
+        s_woke_alarm = 0;
+        (void)mp_audio_play_melody(0, false);   /* 闹钟响铃 */
+    }
 
     ESP_LOGI(TAG, "boot: books=%u storage=%u backlight=%u",
              (unsigned)s_done_n, (unsigned)ok,

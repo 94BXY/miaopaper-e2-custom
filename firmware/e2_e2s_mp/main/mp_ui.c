@@ -27,6 +27,7 @@
 
 #include "gfx.h"
 #include "mp_custom.h"
+#include "mp_extra.h"
 #include "mp_font.h"
 #include "mp_hints.h"
 #include "text.h"
@@ -2006,6 +2007,10 @@ static void mp_ui_render_base(const mp_ui_state_t *st, uint8_t *fb)
     }
     if (st->screen == MP_SCREEN_CALCULATOR) {
         mp_custom_render_calculator(fb, st);
+        return;
+    }
+    if (st->screen == MP_SCREEN_EXTRA) {
+        mp_extra_render(fb, st);
         return;
     }
     if (st->screen == MP_SCREEN_LOW_BATT) {

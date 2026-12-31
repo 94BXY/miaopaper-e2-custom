@@ -605,9 +605,8 @@ static const char *const k_music_modes[3] = {
 };
 
 static const char *const k_wp_names[MP_WP_SLOT_COUNT] = {
-    "远山落日",
-    "水墨波纹",
-    "静心书签",
+    "远山落日", "水墨波纹", "静心书签", "星夜点阵", "竹林清风",
+    "海浪波纹", "几何格纹", "晨雾山影", "落叶斑驳", "极简条纹",
 };
 
 /* ================================================================== *
@@ -871,13 +870,54 @@ uint8_t mp_custom_music_count(void)
     return (uint8_t)(s_sd_music_cnt + visible_builtin_count());
 }
 
+/* 音乐断点续播：/sdcard/music/.resume 记录 {idx, pos_ms u32 LE} */
+static uint8_t s_resume_idx;
+static uint32_t s_resume_ms;
+
+void mp_custom_music_resume_restore(void)
+{
+    FILE *fp = fopen("/sdcard/music/.resume", "rb");
+    if (!fp) return;
+    uint8_t b[5];
+    if (fread(b, 1, 5, fp) == 5) {
+        s_resume_idx = b[0];
+        s_resume_ms = (uint32_t)b[1] | ((uint32_t)b[2] << 8) |
+                      ((uint32_t)b[3] << 16) | ((uint32_t)b[4] << 24);
+        uint8_t total = mp_custom_music_count();
+        if (total > 0u && s_resume_idx < total) {
+            mp_custom.music_idx = s_resume_idx;
+            mp_custom.music_sel = s_resume_idx;
+        }
+    }
+    fclose(fp);
+}
+
+void mp_custom_music_resume_save(void)
+{
+    s_resume_idx = mp_custom.music_idx;
+    s_resume_ms = mp_audio_pos_ms();
+    (void)mkdir("/sdcard/music", 0775);
+    FILE *fp = fopen("/sdcard/music/.resume", "wb");
+    if (!fp) return;
+    uint8_t b[5];
+    b[0] = s_resume_idx;
+    b[1] = (uint8_t)(s_resume_ms);
+    b[2] = (uint8_t)(s_resume_ms >> 8);
+    b[3] = (uint8_t)(s_resume_ms >> 16);
+    b[4] = (uint8_t)(s_resume_ms >> 24);
+    (void)fwrite(b, 1, 5, fp);
+    fclose(fp);
+}
+
 void mp_custom_music_play_idx(uint8_t idx)
 {
     uint8_t total = mp_custom_music_count();
     if (total == 0) return;
     idx %= total;
     if (idx < s_sd_music_cnt) {
-        (void)mp_audio_play_wav(s_sd_music[idx].path, true);
+        uint32_t start = (idx == s_resume_idx) ? s_resume_ms : 0u;
+        (void)mp_audio_play_wav_at(s_sd_music[idx].path, true, start);
+        s_resume_ms = 0;
     } else {
         uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - s_sd_music_cnt));
         (void)mp_audio_play_melody(bi, true);
@@ -1050,7 +1090,7 @@ void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_c
     snprintf(subs[0], sizeof(subs[0]), "学习工具");
     snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
     snprintf(subs[2], sizeof(subs[2]), "%s", mp_custom.music_playing ? "播放中" : "3首歌");
-    snprintf(subs[3], sizeof(subs[3]), "壁纸%u", (unsigned)(mp_settings.active_wp_slot % 3u) + 1u);
+    snprintf(subs[3], sizeof(subs[3]), "壁纸%u", (unsigned)(mp_settings.active_wp_slot % MP_WP_SLOT_COUNT) + 1u);
 
     const int pos[4] = { 7, 67, 127, 187 };
     for (int i = 0; i < 4; i++) {
@@ -1453,7 +1493,7 @@ static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
                 if (ink) gfx_px(fb, x, y, 1);
             }
         }
-    } else {
+    } else if (slot == 2u) {
         /* 槽 3：静心书签 */
         gfx_rect(fb, 0, 0, MP_FB_W, 5, 1);
         gfx_rect(fb, 0, MP_FB_H - 5, MP_FB_W, 5, 1);
@@ -1462,6 +1502,59 @@ static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
         gfx_frame(fb, 9, 9, MP_FB_W - 18, MP_FB_H - 18, 1);
         mp_utf8_draw_center_px(fb, 36, "开卷有益 · 静心阅读", 16, 1);
         mp_utf8_draw_center_px(fb, 68, "Paperang E2 Pocket", 12, 1);
+    } else {
+        /* 槽 4..10：程序化生成的 7 款简洁纹样（零字库、零额外 Flash） */
+        uint8_t k = (uint8_t)(slot - 3u);   /* 0..6 */
+        for (int y = 0; y < MP_FB_H; y++) {
+            for (int x = 0; x < MP_FB_W; x++) {
+                int ink = 0;
+                switch (k) {
+                case 0: /* 星夜点阵 */
+                    ink = (((x * 7 + y * 13) % 31) == 0) || (((x * 3 + y * 5) % 47) == 0);
+                    if ((x - 200) * (x - 200) + (y - 28) * (y - 28) < 300) ink = 1;
+                    break;
+                case 1: /* 竹林清风 */
+                    ink = ((x % 23) < 2) || (((y + (x / 23) * 11) % 40) < 2);
+                    break;
+                case 2: /* 海浪波纹 */
+                    ink = ((y + ((x * x) / 90)) % 18) < 3;
+                    break;
+                case 3: /* 几何格纹 */
+                    ink = ((x / 12 + y / 12) & 1) && (((x % 12) == 0) || ((y % 12) == 0));
+                    break;
+                case 4: /* 晨雾山影 */
+                    ink = (y > 70 + ((x * 5) % 23) && y < 96 + ((x * 3) % 17));
+                    if (y > 100) ink = ((x + y) & 1);
+                    break;
+                case 5: /* 落叶斑驳 */
+                    ink = ((((x + y * 2) % 37) < 4) && (((x * 3 + y) % 29) < 6));
+                    break;
+                default: /* 极简条纹 */
+                    ink = ((y % 9) < 3);
+                    break;
+                }
+                if (ink) gfx_px(fb, x, y, 1);
+            }
+        }
+        if (k == 0 || k == 4) {
+            rrect_fill(fb, 6, 96, 238, 21, 0);
+            rrect_frame(fb, 6, 96, 238, 21, 1);
+            mp_utf8_draw_px(fb, 12, 100, k_wp_names[slot % MP_WP_SLOT_COUNT], 12, 220, 1);
+        }
+    }
+}
+
+/* 锁屏壁纸轮换：按设置 固定/顺序/随机 选择本次锁屏显示的槽位。 */
+void mp_custom_wp_rotate(void)
+{
+    uint8_t mode = mp_settings.wp_mode;
+    if (mode == MP_WP_MODE_SEQ) {
+        mp_settings.active_wp_slot =
+            (uint8_t)((mp_settings.active_wp_slot + 1u) % MP_WP_SLOT_COUNT);
+    } else if (mode == MP_WP_MODE_RAND) {
+        uint32_t r = rc_now_ms() * 2654435761u;
+        r ^= r >> 13;
+        mp_settings.active_wp_slot = (uint8_t)(r % MP_WP_SLOT_COUNT);
     }
 }
 
@@ -1494,8 +1587,8 @@ void mp_custom_render_wp_setting(uint8_t *fb, const mp_ui_state_t *st,
     rrect_frame(fb, 6, 98, 238, 21, 1);
     bool active = (mp_settings.active_wp_slot == slot);
     char info[64];
-    snprintf(info, sizeof(info), "壁纸%u/3:%s%s ◀▶换 ○启用",
-             (unsigned)(slot + 1u),
+    snprintf(info, sizeof(info), "壁纸%u/%u:%s%s ◀▶换 ○启用",
+             (unsigned)(slot + 1u), (unsigned)MP_WP_SLOT_COUNT,
              slot_valid ? "自定义图" : k_wp_names[slot],
              active ? "[当前]" : "");
     mp_utf8_draw_px(fb, 10, 103, info, 12, 230, 1);
@@ -1935,22 +2028,43 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
 void mp_custom_render_toolbox(uint8_t *fb, const mp_ui_state_t *st)
 {
     draw_simple_status(fb, st, "工具箱", NULL, true);
-    static const char *const k_items[3] = {"单词", "番茄钟", "计算器"};
-    static const char *const k_subs[3] = {"背单词 / 词书", "专注计时", "五键计算器"};
-    for (int i = 0; i < 3; i++) {
-        int y = 22 + i * 24;
-        bool sel = (mp_custom.toolbox_sel == (uint8_t)i);
-        if (sel) {
-            rrect_fill(fb, 14, y, 222, 20, 1);
+    static const char *const k_items[23] = {
+        "单词", "番茄钟", "计算器",
+        "倒计时", "秒表", "万年历", "设备信息", "闹钟",
+        "2048", "推箱子", "猜数字", "扫雷", "五子棋",
+        "答案之书", "抽签", "掷硬币", "掷骰子", "猜谜语", "脑筋急转弯",
+        "名人名言", "每日一句", "唐诗宋词", "历史上的今天",
+    };
+    static const char *const k_subs[23] = {
+        "背单词 / 词书", "专注计时", "五键计算器",
+        "专注倒计时", "毫秒秒表", "公历月历", "固件与存储", "深睡唤醒",
+        "数字合并", "经典解谜", "1-100", "9x9 扫雷", "9x9 人机",
+        "随机启示", "求签", "正反随机", "1-6 点", "谜语问答", "趣味问答",
+        "名家箴言", "每日一言", "诗词赏析", "今日回眸",
+    };
+    const int total = 23;
+    int sel = mp_custom.toolbox_sel % total;
+    int scroll = sel - 1;
+    if (scroll < 0) scroll = 0;
+    if (scroll > total - 4) scroll = total - 4;
+    for (int row = 0; row < 4; row++) {
+        int i = scroll + row;
+        int y = 22 + row * 20;
+        bool s = (sel == i);
+        if (s) {
+            rrect_fill(fb, 8, y, 234, 18, 1);
         } else {
-            rrect_frame(fb, 14, y, 222, 20, 1);
+            rrect_frame(fb, 8, y, 234, 18, 1);
         }
-        int fg = sel ? 0 : 1;
-        mp_utf8_draw_px(fb, 24, y + 2, k_items[i], 16, 120, fg);
+        int fg = s ? 0 : 1;
+        mp_utf8_draw_px(fb, 16, y + 1, k_items[i], 12, 100, fg);
         int sw = mp_utf8_width_px(k_subs[i], 10);
-        mp_utf8_draw_px(fb, 230 - sw, y + 5, k_subs[i], 10, 100, fg);
+        mp_utf8_draw_px(fb, 236 - sw, y + 3, k_subs[i], 10, 100, fg);
     }
-    draw_bottom_hint_str(fb, "[◀▶]选择  [○]进入  [×]返回");
+    char pos[16];
+    snprintf(pos, sizeof(pos), "%d/%d", sel + 1, total);
+    mp_utf8_draw_px(fb, 8, 105, pos, 10, 40, 1);
+    mp_utf8_draw_px(fb, 44, 105, "[◀▶]选择 [○]进入 长按[×]返回", 10, 200, 1);
 }
 
 /* ================================================================== *

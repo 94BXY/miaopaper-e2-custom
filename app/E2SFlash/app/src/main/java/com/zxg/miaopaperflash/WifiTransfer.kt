@@ -232,8 +232,10 @@ object WifiTransfer {
         device: BluetoothDevice,
         data: ByteArray,
         listener: Listener,
+        slot: Int = 0,
     ): String = withAp(context, device, listener) { conn ->
-        request(conn, "POST", "/api/lock", data, "通过 WiFi 上传锁屏图", listener)
+        val s = slot.coerceIn(0, 9)
+        request(conn, "POST", "/api/lock?slot=$s", data, "通过 WiFi 上传锁屏图", listener)
     }
 
     fun uploadFont(

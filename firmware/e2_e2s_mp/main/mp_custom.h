@@ -94,6 +94,9 @@ const char *mp_custom_vocab_current_word(void);
 uint8_t mp_custom_music_count(void);
 void mp_custom_music_play_idx(uint8_t idx);
 bool mp_custom_music_delete_idx(uint8_t idx);
+void mp_custom_music_resume_restore(void);
+void mp_custom_music_resume_save(void);
+void mp_custom_wp_rotate(void);
 bool mp_custom_vocab_delete_idx(uint8_t book_sel);
 
 /* 渲染器（全部纯 C，写入 250x122 1bpp 逻辑帧 fb） */

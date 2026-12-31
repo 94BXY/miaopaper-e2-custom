@@ -163,14 +163,20 @@ final class ReaderTransfer {
         }
     }
 
-    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）。 */
+    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）；slot 0..9 指定壁纸槽。 */
     static void uploadLockImage(Context context, BluetoothDevice device,
                                 byte[] lockData, Listener listener) throws IOException {
+        uploadLockImage(context, device, lockData, listener, 0);
+    }
+
+    static void uploadLockImage(Context context, BluetoothDevice device,
+                                byte[] lockData, Listener listener, int slot) throws IOException {
         if (lockData == null || lockData.length != LOCK_IMAGE_BYTES) {
             throw new IOException("锁屏图大小必须为 4000 B");
         }
+        if (slot < 0 || slot > 9) slot = 0;
         AppLog.i(TAG, "开始传锁屏图 addr=" + AppLog.maskAddress(device.getAddress())
-                + " bytes=" + lockData.length);
+                + " bytes=" + lockData.length + " slot=" + (slot + 1));
         long startMs = SystemClock.elapsedRealtime();
 
         listener.onStage("连接阅读器…", "", null);
@@ -186,6 +192,7 @@ final class ReaderTransfer {
                     0x00,
                     (byte) ((LOCK_IMAGE_BYTES >>> 8) & 0xFF),
                     (byte) (LOCK_IMAGE_BYTES & 0xFF),
+                    (byte) slot,
             };
             s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] bAck = s.awaitNotify(OP_LOCK_BEGIN, 5_000);
@@ -698,6 +705,20 @@ final class ReaderTransfer {
             throw e;
         } catch (IOException first) {
             if (Thread.currentThread().isInterrupted()) throw first;
+            /* 状态 19（对端主动断开）常见于设备刚释放旧连接：先原地直连重试一次。 */
+            if (first.getMessage() != null && first.getMessage().contains("状态 19")) {
+                AppLog.w(TAG, "状态 19 断开，直连重试一次");
+                sleepInterruptedly(500L);
+                awaitCooldown();
+                try {
+                    return openSingle(context, device, false, CONNECT_TIMEOUT_MS);
+                } catch (InterruptedIOException e) {
+                    throw e;
+                } catch (IOException second) {
+                    AppLog.w(TAG, "状态 19 重试仍失败: " + second.getMessage());
+                    first = second;
+                }
+            }
             AppLog.w(TAG, "直连失败，改用 autoConnect 重试: " + first.getMessage());
             sleepInterruptedly(300L);
             awaitCooldown();

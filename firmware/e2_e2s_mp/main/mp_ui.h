@@ -184,6 +184,7 @@ typedef enum {
     MP_SCREEN_TOOLBOX,    /* 主桌面「工具箱」 */
     MP_SCREEN_POMODORO,   /* 番茄钟 */
     MP_SCREEN_CALCULATOR, /* 计算器 */
+    MP_SCREEN_EXTRA,      /* 扩展应用（工具/游戏/休闲/诗书/闹钟） */
     MP_SCREEN_COUNT
 } mp_screen_t;
 
