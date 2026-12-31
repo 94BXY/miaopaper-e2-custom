@@ -7,6 +7,7 @@
  *   - Speaker PA_EN: GPIO37 (高电平开功放，空闲拉低省电)
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* 懒初始化音频子系统（安全可重复调用；硬件不存在时静默降级不崩溃） */
@@ -29,6 +30,11 @@ void mp_audio_set_volume(uint8_t vol_0_100);
 
 /* 查询当前是否正在播放 */
 bool mp_audio_is_playing(void);
+
+/* 朗读通道：拉流式播放 16 kHz 单声道 int16 PCM（回调返回本次实产样本数，<=0 结束）。
+ * pull 在 mp_audio 后台任务里执行；mp_audio_stop() 可中止。 */
+typedef int (*mp_audio_tts_pull_t)(int16_t *out, size_t max_samples, void *ctx);
+bool mp_audio_play_tts(mp_audio_tts_pull_t pull, void *ctx);
 
 /* 深睡前彻底关闭功放与 I2S */
 void mp_audio_shutdown(void);

@@ -40,7 +40,10 @@
 
 static const char *TAG = ST_TAG;
 
-#define ST_LIB_MAX 64           /* DESIGN §3.2:64 本 × (64+192+16) */
+/* 旧 txt 书库（/sdcard/bk）只用于原厂遗留接口，本固件书库完全走 mp_store 目录，
+ * storage_list/storage_open_book 无任何调用方。原 64 条缓存占 17 KB 内部 RAM，
+ * 在朗读环形缓冲加大后直接把开机预留压到阈值以下，这里缩到 1 条只保留符号。 */
+#define ST_LIB_MAX 1
 
 static storage_book_t s_books[ST_LIB_MAX];
 static int s_book_count;

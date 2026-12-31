@@ -48,6 +48,28 @@ typedef struct {
     uint8_t music_volume;        /* 0..100, 步进 10 */
     uint8_t music_mode;          /* 0=列表循环 1=单曲循环 2=随机播放 */
 
+    /* 工具箱 */
+    uint8_t toolbox_sel;
+    uint8_t clock_plain;         /* 1=隐藏时钟：纯表盘，无任何切换提示 */
+
+    /* 番茄钟 */
+    uint8_t pomo_focus_min;      /* 15/25/45/60 */
+    uint8_t pomo_is_break;       /* 0=专注 1=休息 */
+    uint8_t pomo_running;
+    uint8_t pomo_done_cnt;       /* 已完成专注轮数 */
+    uint16_t pomo_last_sec;      /* 上次显示的剩余秒，变化时触发局刷 */
+    uint32_t pomo_remaining_ms;
+    uint32_t pomo_last_tick_ms;
+
+    /* 计算器 */
+    uint8_t calc_row;
+    uint8_t calc_col;
+    uint8_t calc_has_acc;
+    uint8_t calc_err;
+    char calc_op;                /* '+','-','*','/' 或 0 */
+    char calc_input[12];
+    int64_t calc_acc;
+
     /* 锁屏前所在屏幕，用于长按右键解锁精准恢复 */
     uint8_t lock_prev_screen;
 } mp_custom_state_t;
@@ -88,6 +110,26 @@ void mp_custom_render_clock_setting(uint8_t *fb, const mp_ui_state_t *st,
 void mp_custom_render_lock(uint8_t *fb, const mp_ui_state_t *st,
                            const uint8_t *wp_img, bool wp_valid);
 
+/* 工具箱（主桌面进入）：单词 / 番茄钟 / 计算器 */
+void mp_custom_render_toolbox(uint8_t *fb, const mp_ui_state_t *st);
+
+/* 番茄钟 / 计算器（工具箱进入） */
+void mp_custom_pomo_enter(void);
+void mp_custom_pomo_key(uint8_t key, bool is_long);
+bool mp_custom_pomo_tick(uint32_t now_ms);
+void mp_custom_render_pomodoro(uint8_t *fb, const mp_ui_state_t *st);
+void mp_custom_calc_enter(void);
+void mp_custom_calc_key(uint8_t key, bool is_long);
+void mp_custom_render_calculator(uint8_t *fb, const mp_ui_state_t *st);
+
 /* 安全只读探测原厂槽与 /sdcard/bk（BLE 0x60..0x62，绝不写入任何字节） */
 int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
                         uint8_t *resp, uint16_t resp_cap, uint16_t *resp_len);
+
+/* 通用 SD 媒体上传会话（BLE 0x65..0x67 与 WiFi HTTP 共用，均须在 app 任务里调用）。
+ * dir_id: 0=/sdcard/music 1=/sdcard/vocab 2=/sdcard/vocab_audio 3=/sdcard/mp/tts。
+ * 返回 0 成功；非 0 为 mp_ble.h 的 MP_ST_*（0xFD 参数、0xFC SD 写失败、0xFE 无会话）。 */
+int mp_custom_up_begin(uint8_t dir_id, uint32_t total, const char *name);
+int mp_custom_up_write(const uint8_t *data, size_t len);
+int mp_custom_up_end(uint32_t *written);
+void mp_custom_up_abort(void);

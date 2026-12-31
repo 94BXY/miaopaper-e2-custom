@@ -162,6 +162,9 @@ static volatile bool s_adv_on;
 static uint8_t s_addr_type = BLE_OWN_ADDR_PUBLIC;
 static uint32_t s_param_req_ms;
 
+/* 链路看门狗用：最近一次收到 GATT 写入的时刻。 */
+static volatile uint32_t s_last_rx_ms;
+
 /* 上传会话（app 置位；只影响连接参数与统计，不代表存储状态）。 */
 static volatile uint8_t s_upload;
 
@@ -420,6 +423,47 @@ static void adv_apply_with_retry(int max_retries)
     }
 }
 
+/* gap_event 在 NimBLE host 任务里跑，不能在里面阻塞抢 s_adv_mtx 或直接重开广播
+ * （会拖住 HCI 命令完成，导致广播启动偶发失败且没人再试）。只置位，交给 app 任务。 */
+static volatile uint8_t s_adv_kick;
+static uint32_t s_poll_try_ms;
+static uint8_t s_poll_fails;
+
+uint8_t mp_ble_poll(void)
+{
+    if (!s_started || s_connected || !s_adv_wanted) {
+        s_adv_kick = 0;
+        s_poll_fails = 0;
+        return 0;
+    }
+    if (!s_synced) {
+        return 0;
+    }
+    if (ble_gap_adv_active() != 0) {
+        s_adv_kick = 0;
+        s_poll_fails = 0;
+        s_adv_on = true;
+        return 0;
+    }
+    s_adv_on = false;
+    uint32_t now = (uint32_t)rc_now_ms();
+    if (!s_adv_kick && s_poll_try_ms != 0 && (now - s_poll_try_ms) < 2000u) {
+        return 0;
+    }
+    s_adv_kick = 0;
+    s_poll_try_ms = now ? now : 1u;
+    adv_apply_with_retry(2);
+    if (s_adv_on) {
+        s_poll_fails = 0;
+        return 0;
+    }
+    if (++s_poll_fails >= 3) {
+        s_poll_fails = 0;
+        return 1;
+    }
+    return 0;
+}
+
 /* 清零运行态连接/通知/队列缓冲（保留底层协议栈与 GATT 句柄以便运行期快速恢复）。 */
 static void ble_reset_runtime_state(void)
 {
@@ -664,10 +708,13 @@ static int chr_main_access(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     uint8_t op = pkt[0];
-    /* 路由：放行 0x10..0x44 原版 Miaopaper 协议、0x50..0x54 原地自更新以及 0x60..0x67 扩展探测与文件传输。 */
+    /* 路由：放行 0x10..0x44 原版 Miaopaper 协议、0x50..0x54 原地自更新、0x60..0x6C 扩展探测与文件传输，
+     * 以及 0x6D 按需 WiFi 上传通道控制（mp_wifi.c）。
+     * 0x68..0x6B 是回读 /sdcard/mp 下的诊断文件（bench/ttsdump/ttsplay/ttsdiag，mp_custom.c），
+     * 此前 0x6B 漏在这里被静默丢弃。 */
     bool op_ok = (op >= MP_BLE_OP_MIN && op <= MP_BLE_OP_MAX) ||
                  (op >= MP_OP_OTA_INFO && op <= MP_OP_OTA_ABORT) ||
-                 (op >= 0x60u && op <= 0x67u);
+                 (op >= 0x60u && op <= 0x6Du);
     if (!op_ok) {
         return 0;
     }
@@ -699,6 +746,7 @@ static int chr_main_access(uint16_t conn_handle, uint16_t attr_handle,
         return BLE_ATT_ERR_INSUFFICIENT_RES;
     }
     atomic_fetch_add(&s_rx_count, 1);
+    s_last_rx_ms = (uint32_t)rc_now_ms();   /* 链路活性：看门狗据此判断僵死 */
     notify_app_wake();
     return 0;
 }
@@ -934,6 +982,7 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             }
             s_conn = event->connect.conn_handle;
             s_connected = true;
+            s_last_rx_ms = (uint32_t)rc_now_ms();   /* 新链路从此刻开始计时 */
             /* 连接建立时控制器已停止可连接广播；不改 s_adv_wanted。 */
             s_adv_on = false;
             s_param_req_ms = 0;
@@ -949,7 +998,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
         } else {
             ESP_LOGW(TAG, "connect failed status=%d", event->connect.status);
             if (s_started) {
-                adv_apply();
+                s_adv_kick = 1;
+                notify_app_wake();
             }
         }
         return 0;
@@ -978,13 +1028,14 @@ static int gap_event(struct ble_gap_event *event, void *arg)
             s_conn_cb(0);
         }
         notify_app_wake();
-        adv_apply(); /* s_adv_wanted=0 时不重开（"BLE 关闭时停广播"） */
+        s_adv_kick = 1; /* 交给 app 任务重开广播，避免在 host 回调里阻塞 */
         return 0;
 
     case BLE_GAP_EVENT_ADV_COMPLETE:
         s_adv_on = false;
         if (s_started) {
-            adv_apply();
+            s_adv_kick = 1;
+            notify_app_wake();
         }
         return 0;
 
@@ -1281,6 +1332,9 @@ int mp_ble_start(void)
     }
 
     ble_pm_lock_release();
+    s_adv_kick = 0;
+    s_poll_fails = 0;
+    s_poll_try_ms = 0;
 
     ESP_LOGI(TAG, "ready: %s, synced=%d, adv %s",
              MP_BLE_NAME, s_synced ? 1 : 0, s_adv_on ? "on" : "off");
@@ -1331,6 +1385,79 @@ uint8_t mp_ble_connected(void)
     return s_connected ? 1 : 0;
 }
 
+/* ---- 广播/链路看门狗 ------------------------------------------------
+ * 现象：屏幕亮着、蓝牙显示“开着”，但手机/PC 完全扫描不到设备；
+ *       只有手动重开蓝牙才能恢复。
+ * 成因：任何一个“断开事件丢失 / 连接态没被清掉 / 广播忘了重启”的分支，
+ *       都会让 s_connected 或 s_adv_on 卡在旧值，而 nbbc 的广播开关又被
+ *       !s_connected 挡住，于是永远不再广播。
+ * 这里给两件事兜底（由应用主循环周期调用）：
+ *   ① 没连上却不广播 → 立刻重新拉起广播；
+ *   ② 连着但长时间没有任何上行数据、也没有订阅通知 → 认定僵死链路，
+ *      主动断开，让 DISCONNECT 事件把广播正常拉起来。 */
+static uint32_t s_adv_off_ms = 0;            /* 上一次尝试重拉广播的时刻 */
+#define MP_BLE_LINK_IDLE_MS   120000u        /* 2 分钟无任何交互视为僵死 */
+#define MP_BLE_ADV_RETRY_MS    5000u         /* 广播掉线后最多 5 s 重拉一次 */
+
+void mp_ble_watchdog(void)
+{
+    if (!s_started || !s_synced) {
+        return;
+    }
+    uint32_t now = (uint32_t)rc_now_ms();
+
+    if (s_connected) {
+        if (s_conn == BLE_HS_CONN_HANDLE_NONE) {
+            s_connected = false;             /* 状态自相矛盾，先纠正 */
+            s_adv_on = false;
+            return;
+        }
+        /* 连接已经不在协议栈里了（断开事件丢失 / 对端已消失），
+         * 但 s_connected 还卡着 true：先纠正，否则广播永远起不来。 */
+        struct ble_gap_conn_desc cd;
+        if (ble_gap_conn_find(s_conn, &cd) != 0) {
+            ESP_LOGW(TAG, "stale link %u, clearing", (unsigned)s_conn);
+            s_connected = false;
+            s_conn = BLE_HS_CONN_HANDLE_NONE;
+            s_adv_on = false;
+            s_batt_sub = 0;
+            s_temp_sub = 0;
+            return;
+        }
+        /* 有订阅说明对面还在正常收通知，不能乱断。 */
+        if (s_batt_sub || s_temp_sub) {
+            s_last_rx_ms = now;
+            return;
+        }
+        uint32_t last = s_last_rx_ms;
+        /* 用有符号差值：s_last_rx_ms 由 NimBLE host 任务在收包时刷新，
+         * 可能比本任务上面取的 now 晚 1 ms（时间戳"在将来"），
+         * 无符号相减会下溢成 0xFFFFFFFF 被误判为超时并主动断链。
+         * 上传时 host 任务每几毫秒刷新一次，这个竞态会被高频触发。 */
+        int32_t idle = (int32_t)(now - last);
+        if (last != 0u && idle > (int32_t)MP_BLE_LINK_IDLE_MS) {
+            ESP_LOGW(TAG, "link idle %d ms, terminate", (int)idle);
+            s_last_rx_ms = now;              /* 避免重复发断开 */
+            (void)ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM);
+        }
+        return;
+    }
+
+    /* 未连接：广播必须是活的。 */
+    if (s_adv_wanted && ble_gap_adv_active() == 0) {
+        if (s_adv_off_ms == 0u || (now - s_adv_off_ms) >= MP_BLE_ADV_RETRY_MS) {
+            s_adv_off_ms = now;
+            ESP_LOGW(TAG, "adv lost, restarting");
+            adv_apply_with_retry(2);
+            if (s_adv_on) {
+                s_adv_off_ms = 0u;
+            }
+        }
+    } else {
+        s_adv_off_ms = 0u;
+    }
+}
+
 uint16_t mp_ble_mtu(void)
 {
     if (s_connected && s_conn != BLE_HS_CONN_HANDLE_NONE) {
@@ -1344,6 +1471,7 @@ uint16_t mp_ble_mtu(void)
 
 uint8_t mp_ble_req_get(mp_ble_req_t *out, uint32_t timeout_ms)
 {
+    mp_ble_watchdog();
     if (out == NULL || s_req_q == NULL) {
         return 0;
     }

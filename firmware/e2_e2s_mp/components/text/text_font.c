@@ -19,8 +19,21 @@
 #include "rc_common.h"
 
 #include "text_internal.h"
+#include "font_pack.h"
 
 static const char *TAG = "text";
+
+#if defined(TEXT_ASSET_HZ_PACK)
+/* 压缩字库按 64 字块解压到 2 KiB 缓存；inflate 用 ESP32-S3 ROM 里的 miniz。 */
+extern size_t tinfl_decompress_mem_to_mem(void *pOut_buf, size_t out_buf_len,
+                                          const void *pSrc_buf, size_t src_buf_len,
+                                          int flags);
+#define TX_TINFL_ZLIB_HEADER 1
+#define TX_PACK_BLOCK_GLYPHS 64u
+static uint8_t s_pack_cache[TX_PACK_BLOCK_GLYPHS * 32u];
+static uint8_t s_pack_cache_px;
+static int16_t s_pack_cache_blk = -1;
+#endif
 
 /* ------------------------------------------------------------------ *
  * 资产状态
@@ -116,9 +129,12 @@ static void map_validate(void)
         TX_LOGW(TAG, "gb2312_map.bin version %u (expected %u)",
                 (unsigned)ver, (unsigned)TEXT_MAP_VERSION);
     }
-    if (!s_hz16 || s_hz16_len < TEXT_HZ16_BYTES) {
-        TX_LOGW(TAG, "hz16_gb2312.bin missing or short: %u B",
-                (unsigned)s_hz16_len);
+    bool font_ok = (s_hz16 != NULL && s_hz16_len >= TEXT_HZ16_BYTES);
+#if defined(TEXT_ASSET_HZ_PACK)
+    font_ok = font_ok || (font_pack_get(16u) != NULL);
+#endif
+    if (!font_ok) {
+        TX_LOGW(TAG, "hz16 font missing or short: %u B", (unsigned)s_hz16_len);
         return;
     }
     s_map_count = count;
@@ -178,7 +194,11 @@ void text_assets_set_host(const uint8_t *hz16, size_t hz16_len,
 bool tx_font_assets_ok(void)
 {
     ensure_assets();
-    return s_map_ok && s_hz16 && s_hz16_len >= TEXT_HZ16_BYTES;
+    bool font_ok = (s_hz16 != NULL && s_hz16_len >= TEXT_HZ16_BYTES);
+#if defined(TEXT_ASSET_HZ_PACK)
+    font_ok = font_ok || (font_pack_get(16u) != NULL);
+#endif
+    return s_map_ok && font_ok;
 }
 
 /* Unicode → 区位槽(条目按 Unicode 升序,二分查找)。 */
@@ -210,16 +230,75 @@ static bool map_lookup(uint32_t cp, uint16_t *slot)
     return false;
 }
 
+static const uint8_t *glyph_for_slot_px(uint8_t px, uint16_t slot)
+{
+    if (slot >= TEXT_HZ16_SLOTS) {
+        return NULL;
+    }
+#if defined(TEXT_ASSET_HZ_PACK)
+    const font_pack_t *pk = font_pack_get(px);
+    if (pk != NULL) {
+        uint16_t blk = (uint16_t)(slot / TX_PACK_BLOCK_GLYPHS);
+        uint16_t in_blk = (uint16_t)(slot % TX_PACK_BLOCK_GLYPHS);
+        if (blk >= pk->blocks) {
+            return NULL;
+        }
+        if (s_pack_cache_px != px || s_pack_cache_blk != (int16_t)blk) {
+            uint32_t off0 = pk->offsets[blk];
+            uint32_t off1 = pk->offsets[blk + 1u];
+            uint16_t g0 = (uint16_t)(blk * TX_PACK_BLOCK_GLYPHS);
+            uint16_t ng = (uint16_t)(TEXT_HZ16_SLOTS - g0);
+            if (ng > TX_PACK_BLOCK_GLYPHS) {
+                ng = TX_PACK_BLOCK_GLYPHS;
+            }
+            size_t raw_len = (size_t)ng * pk->glyph_bytes;
+            if (raw_len > sizeof(s_pack_cache) || off1 <= off0 ||
+                off1 > pk->data_len) {
+                return NULL;
+            }
+            size_t got = tinfl_decompress_mem_to_mem(s_pack_cache, raw_len,
+                                                     pk->data + off0, off1 - off0,
+                                                     TX_TINFL_ZLIB_HEADER);
+            if (got == (size_t)-1 || got != raw_len) {
+                s_pack_cache_blk = -1;
+                return NULL;
+            }
+            s_pack_cache_px = px;
+            s_pack_cache_blk = (int16_t)blk;
+        }
+        return s_pack_cache + (size_t)in_blk * pk->glyph_bytes;
+    }
+#endif
+    /* 兼容路径：未启用压缩包时使用直接嵌入的原始字库（PC 单测 / 旧资产）。 */
+    const uint8_t *table = s_hz16;
+    size_t table_len = s_hz16_len;
+    size_t glyph_bytes = 32u;
+    if (px == 10u && s_hz10) {
+        table = s_hz10;
+        table_len = s_hz10_len;
+        glyph_bytes = 20u;
+    } else if (px == 12u && s_hz12) {
+        table = s_hz12;
+        table_len = s_hz12_len;
+        glyph_bytes = 24u;
+    } else if (px == 14u && s_hz14) {
+        table = s_hz14;
+        table_len = s_hz14_len;
+        glyph_bytes = 28u;
+    }
+    if (!table) {
+        return NULL;
+    }
+    size_t off = (size_t)slot * glyph_bytes;
+    if (off + glyph_bytes > table_len) {
+        return NULL;
+    }
+    return table + off;
+}
+
 static const uint8_t *glyph_for_slot(uint16_t slot)
 {
-    if (!s_hz16 || slot >= TEXT_HZ16_SLOTS) {
-        return NULL;
-    }
-    size_t off = (size_t)TEXT_HZ16_SLOT_OFFSET(slot);
-    if (off + TEXT_HZ16_GLYPH_BYTES > s_hz16_len) {
-        return NULL;
-    }
-    return s_hz16 + off;
+    return glyph_for_slot_px(16u, slot);
 }
 
 /* ------------------------------------------------------------------ *
@@ -389,30 +468,14 @@ const uint8_t *text_hz_glyph(uint8_t px, uint8_t hi, uint8_t lo)
     if (!slot_is_valid(slot)) {
         return NULL;
     }
-    const uint8_t *table = s_hz16;
-    size_t table_len = s_hz16_len;
-    size_t glyph_bytes = 32u;
-    if (px == 10u && s_hz10) {
-        table = s_hz10;
-        table_len = s_hz10_len;
-        glyph_bytes = 20u;
-    } else if (px == 12u && s_hz12) {
-        table = s_hz12;
-        table_len = s_hz12_len;
-        glyph_bytes = 24u;
-    } else if (px == 14u && s_hz14) {
-        table = s_hz14;
-        table_len = s_hz14_len;
-        glyph_bytes = 28u;
+    if (px != 10u && px != 12u && px != 14u && px != 16u) {
+        px = 16u;
     }
-    if (!table || slot >= TEXT_HZ16_SLOTS) {
-        return NULL;
+    const uint8_t *g = glyph_for_slot_px(px, slot);
+    if (g == NULL && px != 16u) {
+        g = glyph_for_slot_px(16u, slot);
     }
-    size_t off = (size_t)slot * glyph_bytes;
-    if (off + glyph_bytes > table_len) {
-        return NULL;
-    }
-    return table + off;
+    return g;
 }
 
 int text_utf8_to_gb2312(uint32_t cp, uint8_t *hi, uint8_t *lo)

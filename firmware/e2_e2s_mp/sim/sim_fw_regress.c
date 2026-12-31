@@ -2089,7 +2089,7 @@ static void test_t15_deep_sleep_charge_hold_and_por_clock(void)
 }
 
 /* ------------------------------------------------------------------ *
- * T16：真实 power_filter.c 充放电防抖、插拔 ±20% IR 补偿与跨深睡压测
+ * T16：真实 power_filter.c 原厂线性电量公式与大幅下跌确认滤波
  * ------------------------------------------------------------------ */
 static void test_t16_power_filter_debounce_and_ir_comp(void)
 {
@@ -2100,127 +2100,81 @@ static void test_t16_power_filter_debounce_and_ir_comp(void)
 
     uint64_t t = 1000u;
 
-    /* 1) 冷启动未充电：3800 mV -> (3800+25-3500)*100/600 = 54% */
+    /* 1) 冷启动未充电：3800 mV -> (3800-3500)*100/600 = 50%（原厂无 +25 mV 补偿） */
     uint8_t p = power_filter_update(&rtc, &run, 3800, false, t);
-    CHECK_EQ_U(p, 54u);
-    CHECK_EQ_U(rtc.last_idle_mv, 3800u);
+    CHECK_EQ_U(p, 50u);
+    CHECK_EQ_U(rtc.vbat_mv, 3800u);
+    CHECK(!power_filter_drop_pending(&rtc));
 
-    /* 2) 稳态放电毛刺与单向防抖：负载释放回弹到 3860 mV 绝不反涨 */
+    /* 2) 电压回升立即接受：3860 mV -> 60% */
     t += 60000u;
     p = power_filter_update(&rtc, &run, 3860, false, t);
-    CHECK_EQ_U(p, 54u);
+    CHECK_EQ_U(p, 60u);
 
-    /* 突然压降到 3720 mV（裸值 40%）：受 IIR + 每周期最多降 2% 限制，稳步下探 */
+    /* 3) 小幅下跌（<=9%）立即接受：3860 -> 3820 mV（60% -> 53%，差 7%） */
     t += 60000u;
-    p = power_filter_update(&rtc, &run, 3720, false, t);
-    CHECK(p >= 52u && p <= 54u);
+    p = power_filter_update(&rtc, &run, 3820, false, t);
+    CHECK_EQ_U(p, 53u);
+    CHECK(!power_filter_drop_pending(&rtc));
 
-    /* 恢复到 3800 mV 稳态静置，准备测插电瞬间压升 +120 mV（原本裸值跳 +20%） */
-    for (int i = 0; i < 6; i++) {
+    /* 4) 大幅下跌（>9%）进入确认计数：3600 mV -> raw 16%。
+     *    前 16 次保持 53%（drop_streak 1..16），第 17 次（旧计数 16 > 15）才接受 16%。 */
+    t += 60000u;
+    p = power_filter_update(&rtc, &run, 3600, false, t);
+    CHECK_EQ_U(p, 53u);
+    CHECK(power_filter_drop_pending(&rtc));
+    for (int i = 0; i < 15; i++) {
         t += 60000u;
-        p = power_filter_update(&rtc, &run, 3800, false, t);
+        p = power_filter_update(&rtc, &run, 3600, false, t);
+        CHECK_EQ_U(p, 53u);
     }
-    uint8_t before_plug = p;
-    CHECK(before_plug >= 52u && before_plug <= 54u);
+    CHECK_EQ_U(rtc.drop_streak, 16u);
+    t += 60000u;
+    p = power_filter_update(&rtc, &run, 3600, false, t);
+    CHECK_EQ_U(p, 16u);
+    CHECK_EQ_U(rtc.drop_streak, 0u);
+    CHECK(!power_filter_drop_pending(&rtc));
 
-    /* 3) 插电瞬间电压飙升 +120 mV（3800 -> 3920 mV，裸算会立刻飙到 74%）:
-     *    必须实现 0% 跳变，且自适应标定 IR 偏置约为 120 mV！ */
-    t += 1000u;
-    p = power_filter_update(&rtc, &run, 3920, true, t);
-    CHECK_EQ_U(p, before_plug);
-    CHECK(rtc.chg_offset_mv >= 110u && rtc.chg_offset_mv <= 130u);
-
-    /* 15 s 极化过渡窗内即便电压再波动到 3940 mV 也不跳变 */
-    t += 5000u;
-    p = power_filter_update(&rtc, &run, 3940, true, t);
-    CHECK_EQ_U(p, before_plug);
-
-    /* 4) 稳态持续充电：单调平滑上升，每次步进不超过 +2% */
-    uint8_t prev = p;
-    for (int step = 1; step <= 18; step++) {
-        t += 60000u;
-        int mv = 3940 + step * 8; /* 从 3948 缓慢充到 4084 mV */
-        p = power_filter_update(&rtc, &run, mv, true, t);
-        CHECK(p >= prev);
-        CHECK((uint8_t)(p - prev) <= POWER_DISP_STEP_UP_MAX);
-        prev = p;
-    }
-    CHECK(p > before_plug);
-
-    /* 5) CV 恒压区线性衰减校验：4080 mV 满偏置、4130 mV 半偏置、4180 mV 归零 */
-    CHECK_EQ_U(power_filter_effective_chg_offset(4080, 120), 120u);
-    CHECK_EQ_U(power_filter_effective_chg_offset(4130, 120), 60u);
-    CHECK_EQ_U(power_filter_effective_chg_offset(4180, 120), 0u);
-
-    /* 6) 充电至中途拔掉充电线：端电压瞬间跌落 -120 mV（如 4020 -> 3900 mV），
-     *    必须 0% 蒸发，且 15 s 过渡窗内反复插拔 5 次零漂移、不污染 IR 偏置！ */
-    uint8_t before_unplug = p;
-    uint16_t saved_off = rtc.chg_offset_mv;
-    t += 2000u;
-    p = power_filter_update(&rtc, &run, 3900, false, t);
-    CHECK_EQ_U(p, before_unplug);
-
-    for (int k = 0; k < 5; k++) {
-        t += 1000u;
-        p = power_filter_update(&rtc, &run, 4020, true, t);
-        CHECK_EQ_U(p, before_unplug);
-        t += 1000u;
-        p = power_filter_update(&rtc, &run, 3900, false, t);
-        CHECK_EQ_U(p, before_unplug);
-    }
-    CHECK_EQ_U(rtc.chg_offset_mv, saved_off);
-
-    /* 7) 继续充入 CV 满电区（4180 mV）：最终能平滑充满到 100% */
-    t += 30000u;
-    (void)power_filter_update(&rtc, &run, 4080, true, t);
-    for (int i = 0; i < 30; i++) {
-        t += 60000u;
-        p = power_filter_update(&rtc, &run, 4180, true, t);
-    }
-    CHECK_EQ_U(p, 100u);
-
-    /* 8) 慢软启动充电 IC 场景：插电瞬间仅抬升 8 mV，60 s 后才满流跳升 +140 mV，
-     *    首周期补标定应吞掉满流压升而不虚涨 20%！ */
+    /* 5) 确认过程中出现 <=9% 回落或回升会立即清零计数 */
     memset(&rtc, 0, sizeof(rtc));
     power_filter_boot_init(&rtc, &run);
     t = 1000u;
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3800, false, t), 54u);
-    t += 2000u;
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3808, true, t), 54u);
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3860, false, t), 60u);
     t += 60000u;
-    p = power_filter_update(&rtc, &run, 3948, true, t);
-    CHECK(p <= 56u); /* 绝不会虚涨到 74% */
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3600, false, t), 60u);
+    CHECK_EQ_U(rtc.drop_streak, 1u);
+    t += 60000u;
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3820, false, t), 53u);
+    CHECK_EQ_U(rtc.drop_streak, 0u);
 
-    /* 9) 跨深睡验证：
-     *    9a) 深睡前未充电 54%，深睡中插电充满至 4190 mV 唤醒 -> 直接同步 100%；
-     *    9b) 深睡前未充电 60%，短睡小幅回弹至 3850 mV(62%) -> 不反涨仍 60%；
-     *    9c) 深睡前未充电 60%，长睡真实耗电至 3740 mV(44%) -> 唤醒立即同步 44%。 */
+    /* 6) 充电状态不参与百分比换算（原厂只用于抑制低电告警）：
+     *    3920 mV 充电中同样按线性公式显示 70%。 */
+    t += 60000u;
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3920, true, t), 70u);
+
+    /* 7) 线性公式边界：3500 mV=0%，4100 mV=100%，超范围钳位。 */
+    CHECK_EQ_U(power_filter_raw_percent(3500), 0u);
+    CHECK_EQ_U(power_filter_raw_percent(4100), 100u);
+    CHECK_EQ_U(power_filter_raw_percent(3400), 0u);
+    CHECK_EQ_U(power_filter_raw_percent(4200), 100u);
+
+    /* 8) 跨深睡验证：RTC 状态保留，下跌确认计数跨重启延续。 */
     memset(&rtc, 0, sizeof(rtc));
     power_filter_boot_init(&rtc, &run);
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3800, false, 1000u), 54u);
+    t = 1000u;
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3800, false, t), 50u);
     power_filter_boot_init(&rtc, &run); /* 模拟深睡唤醒重启 */
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 4190, true, 100u), 100u);
-
-    memset(&rtc, 0, sizeof(rtc));
-    power_filter_boot_init(&rtc, &run);
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3835, false, 1000u), 60u);
-    power_filter_boot_init(&rtc, &run);
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3850, false, 100u), 60u);
-    power_filter_boot_init(&rtc, &run);
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3740, false, 100u), 44u);
-
-    /* 10) 危急低电安全快车道：真实电压跌至 3480 mV (raw=0% < 3%)，
-     *     第 1 次确认不误关，连续第 2 次确认立即绕过 2% 步长限幅下探至 0%！ */
-    memset(&rtc, 0, sizeof(rtc));
-    power_filter_boot_init(&rtc, &run);
-    t = 1000u;
-    CHECK_EQ_U(power_filter_update(&rtc, &run, 3600, false, t), 20u);
     t += 60000u;
-    p = power_filter_update(&rtc, &run, 3480, false, t);
-    CHECK(p >= 18u); /* 第 1 次毛刺不立刻暴跌关机 */
-    t += 60000u;
-    p = power_filter_update(&rtc, &run, 3480, false, t);
-    CHECK_EQ_U(p, 0u); /* 连续第 2 次确认立刻走安全快车道保护电池 */
+    CHECK_EQ_U(power_filter_update(&rtc, &run, 3600, false, t), 50u);
+    CHECK_EQ_U(rtc.drop_streak, 1u);
+    for (int i = 0; i < 16; i++) {
+        t += 60000u;
+        p = power_filter_update(&rtc, &run, 3600, false, t);
+        if (i < 15) {
+            CHECK_EQ_U(p, 50u);
+        }
+    }
+    CHECK_EQ_U(p, 16u);
 }
 
 /* ------------------------------------------------------------------ *
@@ -3666,7 +3620,7 @@ static const fw_test_t k_tests[] = {
     { "T13b", "原厂槽镜像损坏时拒绝切换且零写入 otadata",              test_t13b_restore_stock_rejects_corrupt_slot },
     { "T14",  "catalog.bak 掉电恢复 + TOC 缓存 CRC 失效自动重建",      test_t14_store_power_loss_and_toc_invalidation },
     { "T15",  "锁屏深睡插电唤醒 / RTC PAD HOLD 释放 / 掉电时间快照恢复", test_t15_deep_sleep_charge_hold_and_por_clock },
-    { "T16",  "真实 power_filter 电量防抖 / 插拔 ±20% IR 补偿 / 快车道", test_t16_power_filter_debounce_and_ir_comp },
+    { "T16",  "真实 power_filter 原厂线性电量公式 / 大幅下跌确认 / 跨深睡", test_t16_power_filter_debounce_and_ir_comp },
     { "T17",  "屏幕周期页内合并 GC / 微调页暂缓全刷 / 关闭空闲突袭",     test_t17_display_gc_policy_and_interactive_defer },
     { "T18",  "蓝牙关闭重开 / 连接态关栈清残留 / 启动失败状态回退",      test_t18_ble_toggle_restart_and_error_rollback },
     { "T19",  "阅读方向（横屏/竖屏）设置与顺时针 90 度旋转排版/分页/持久化", test_t19_read_direction_portrait_and_rotation },

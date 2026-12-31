@@ -121,9 +121,16 @@ private enum class AppTab(val label: String) {
     TRANSFER("传输"),
 }
 
-private enum class Tone { NEUTRAL, SUCCESS, WARNING, ERROR }
+internal enum class Tone { NEUTRAL, SUCCESS, WARNING, ERROR }
 
-private enum class DeviceModel {
+internal enum class TransferMode(val label: String) {
+    BLE("蓝牙"),
+    WIFI("WiFi"),
+}
+
+internal data class NamedDraft(val name: String, val uri: Uri)
+
+internal enum class DeviceModel {
     E2,
     E2S,
     READER,
@@ -136,20 +143,20 @@ private fun resolveDeviceModel(name: String): DeviceModel? = when {
     else -> null
 }
 
-private data class SelectedDevice(
+internal data class SelectedDevice(
     val device: BluetoothDevice,
     val name: String,
     val model: DeviceModel,
 )
 
-private class ScanEntry(
+internal class ScanEntry(
     val device: BluetoothDevice,
     val name: String,
     val model: DeviceModel,
     val rssi: Int,
 )
 
-private class FirmwareInfo(
+internal class FirmwareInfo(
     val fileName: String,
     val bytes: ByteArray,
     val sha256: String,
@@ -158,20 +165,20 @@ private class FirmwareInfo(
     val appElfSha256: ByteArray?,
 )
 
-private data class LockImageDraft(
+internal data class LockImageDraft(
     val fileName: String,
     val source: Bitmap,
     val params: LockEditParams = LockEditParams(),
     val rendered: RenderedLockImage,
 )
 
-private data class LockEditorSession(
+internal data class LockEditorSession(
     val fileName: String,
     val source: Bitmap,
     val initialParams: LockEditParams,
 )
 
-private data class UiState(
+internal data class UiState(
     val busy: Boolean = false,
     val title: String = "就绪",
     val detail: String = "",
@@ -194,6 +201,14 @@ class MainActivity : ComponentActivity() {
     private val stockProbeSummary = mutableStateOf<String?>(null)
     private val scanning = mutableStateOf(false)
     private val scanned = mutableStateOf(false)
+    private val transferMode = mutableStateOf(TransferMode.BLE)
+    private val fontDraft = mutableStateOf<NamedDraft?>(null)
+    private val musicDraft = mutableStateOf<NamedDraft?>(null)
+    private val vocabDraft = mutableStateOf<NamedDraft?>(null)
+    private val vocabAudioDraft = mutableStateOf<NamedDraft?>(null)
+    private val ttsDraft = mutableStateOf<NamedDraft?>(null)
+    private val bookListText = mutableStateOf("")
+    private val deviceStatusText = mutableStateOf("")
 
     private val main = Handler(Looper.getMainLooper())
     private val working = AtomicBoolean()
@@ -232,6 +247,26 @@ class MainActivity : ComponentActivity() {
 
     private val pickDocImage = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) loadLockImage(uri)
+    }
+
+    private val pickFont = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) fontDraft.value = NamedDraft(displayName(uri, "font.bin"), uri)
+    }
+
+    private val pickMusic = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) musicDraft.value = NamedDraft(displayName(uri, "music.wav"), uri)
+    }
+
+    private val pickVocabFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vocabDraft.value = NamedDraft(displayName(uri, "vocab.txt"), uri)
+    }
+
+    private val pickVocabAudioFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vocabAudioDraft.value = NamedDraft(displayName(uri, "vocab_audio.mp3"), uri)
+    }
+
+    private val pickTtsFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) ttsDraft.value = NamedDraft(displayName(uri, "ltvox_hz_v1.bin"), uri)
     }
 
     private val saveLogDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -303,9 +338,8 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
-                    ToolboxScreen(
+                    WorkbenchScreen(
                         versionLabel = versionLabel,
-                        tab = currentTab.value,
                         state = state.value,
                         target = target.value,
                         devices = devices.value,
@@ -315,17 +349,15 @@ class MainActivity : ComponentActivity() {
                         book = bookDraft.value,
                         bookTitle = bookTitle.value,
                         lockDraft = lockDraft.value,
-                        stockProbeSummary = stockProbeSummary.value,
+                        transferMode = transferMode.value,
+                        fontDraft = fontDraft.value,
+                        musicDraft = musicDraft.value,
+                        vocabDraft = vocabDraft.value,
+                        vocabAudioDraft = vocabAudioDraft.value,
+                        ttsDraft = ttsDraft.value,
+                        bookListText = bookListText.value,
+                        deviceStatusText = deviceStatusText.value,
                         onExportLog = { exportAndShareLogs(versionLabel) },
-                        onSelectTab = { next ->
-                            if (!state.value.busy && currentTab.value != next) {
-                                stopScan()
-                                currentTab.value = next
-                                if (state.value.tone != Tone.NEUTRAL) {
-                                    state.value = UiState()
-                                }
-                            }
-                        },
                         onScan = { startScan() },
                         onStopScan = { finishScan() },
                         onSelectDevice = { entry ->
@@ -342,11 +374,20 @@ class MainActivity : ComponentActivity() {
                             target.value = null
                             startScan()
                         },
-                        onPickFirmware = { launchDocumentPicker(pickFirmware, arrayOf("*/*")) },
-                        onFlash = { confirmFlash.value = true },
+                        onModeChange = { mode ->
+                            if (!state.value.busy) {
+                                transferMode.value = mode
+                                AppLog.i("APP", "切换上传方式 ${mode.label}")
+                            }
+                        },
+                        onSyncTime = { startSyncTime() },
+                        onFetchStatus = { startFetchStatus() },
                         onPickBook = { launchDocumentPicker(pickBook, arrayOf("*/*")) },
                         onBookTitleChange = { bookTitle.value = it },
                         onSendBook = { startSendBook() },
+                        onPickFont = { launchDocumentPicker(pickFont, arrayOf("*/*")) },
+                        onSendFont = { startSendFont() },
+                        onRefreshBooks = { startFetchBooks() },
                         onPickLockImage = { launchLockImagePicker() },
                         onEditLockImage = {
                             val cur = lockDraft.value
@@ -359,8 +400,16 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onSendLockImage = { startSendLockImage() },
-                        onProbeStock = { launchDocumentPicker(pickAudio, arrayOf("audio/*", "*/*")) },
-                        onDumpStockBin = { launchDocumentPicker(pickVocab, arrayOf("text/*", "*/*")) },
+                        onPickMusic = { launchDocumentPicker(pickMusic, arrayOf("audio/*", "*/*")) },
+                        onSendMusic = { startSendMusic() },
+                        onPickVocab = { launchDocumentPicker(pickVocabFile, arrayOf("text/*", "*/*")) },
+                        onSendVocab = { startSendVocab() },
+                        onPickVocabAudio = { launchDocumentPicker(pickVocabAudioFile, arrayOf("audio/*", "*/*")) },
+                        onSendVocabAudio = { startSendVocabAudio() },
+                        onPickTts = { launchDocumentPicker(pickTtsFile, arrayOf("*/*")) },
+                        onSendTts = { startSendTts() },
+                        onPickFirmware = { launchDocumentPicker(pickFirmware, arrayOf("*/*")) },
+                        onFlash = { confirmFlash.value = true },
                         onCancel = {
                             AppLog.w("APP", "用户点击取消当前任务")
                             worker?.interrupt()
@@ -415,7 +464,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun permissions(): Array<String> =
-        if (Build.VERSION.SDK_INT >= 31) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            arrayOf(
+                Manifest.permission.BLUETOOTH_SCAN,
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.NEARBY_WIFI_DEVICES,
+            )
+        } else if (Build.VERSION.SDK_INT >= 31) {
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -656,19 +711,31 @@ class MainActivity : ComponentActivity() {
             "BOOK",
             "准备发送电子书 target=${dev.name} addr=${AppLog.maskAddress(dev.device.address)} titleBytes=${titleBytes.size} size=${book.bytes.size} enc=${book.enc}",
         )
+        val mode = transferMode.value
         launch("E2-BOOK") {
-            ReaderTransfer.uploadBook(
-                applicationContext,
-                dev.device,
-                titleBytes,
-                book.bytes,
-                book.enc,
-            ) { title, detail, progress ->
-                stage(title = title, detail = detail, progress = progress)
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadBook(
+                    applicationContext,
+                    dev.device,
+                    titleBytes,
+                    book.bytes,
+                    book.enc,
+                    wifiListener(),
+                )
+            } else {
+                ReaderTransfer.uploadBook(
+                    applicationContext,
+                    dev.device,
+                    titleBytes,
+                    book.bytes,
+                    book.enc,
+                ) { title, detail, progress ->
+                    stage(title = title, detail = detail, progress = progress)
+                }
             }
             UiState(
                 title = "电子书已发送",
-                detail = "$chosenTitle · ${formatSize(book.bytes.size)}",
+                detail = "$chosenTitle · ${formatSize(book.bytes.size)} · ${mode.label}",
                 tone = Tone.SUCCESS,
             )
         }
@@ -692,15 +759,212 @@ class MainActivity : ComponentActivity() {
             "LOCK",
             "准备发送锁屏图 target=${dev.name} addr=${AppLog.maskAddress(dev.device.address)} payload=${payload.size} B",
         )
+        val mode = transferMode.value
         launch("E2-LOCK") {
-            ReaderTransfer.uploadLockImage(
-                applicationContext,
-                dev.device,
-                payload,
-            ) { title, detail, progress ->
-                stage(title = title, detail = detail, progress = progress)
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadLockImage(applicationContext, dev.device, payload, wifiListener())
+            } else {
+                ReaderTransfer.uploadLockImage(
+                    applicationContext,
+                    dev.device,
+                    payload,
+                ) { title, detail, progress ->
+                    stage(title = title, detail = detail, progress = progress)
+                }
             }
-            UiState(title = "锁屏图已更新", tone = Tone.SUCCESS)
+            UiState(title = "锁屏图已更新", detail = "传输方式：${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun wifiListener() = object : WifiTransfer.Listener {
+        override fun onStage(title: String, detail: String, progress: Float?) {
+            stage(title, detail, progress)
+        }
+    }
+
+    private fun requireReader(): SelectedDevice? {
+        val dev = target.value
+        if (dev == null || dev.model != DeviceModel.READER) {
+            state.value = UiState(title = "请先选择 MPP_E2S 设备", detail = "在「连接与传输」中扫描并选择设备", tone = Tone.WARNING)
+            return null
+        }
+        return dev
+    }
+
+    private fun startSyncTime() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-TIME") {
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.syncTime(applicationContext, dev.device, wifiListener())
+            } else {
+                ReaderTransfer.syncTime(applicationContext, dev.device) { title, detail, progress ->
+                    stage(title, detail, progress)
+                }
+            }
+            UiState(title = "时间已同步", detail = "传输方式：${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startFetchStatus() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        if (transferMode.value != TransferMode.WIFI) {
+            state.value = UiState(title = "请切换 WiFi 模式", detail = "读取设备状态需要 WiFi 上传通道", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        launch("E2-STATUS") {
+            val resp = WifiTransfer.fetchStatus(applicationContext, dev.device, wifiListener())
+            main.post { deviceStatusText.value = resp }
+            UiState(title = "设备状态已刷新", detail = resp, tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startFetchBooks() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        if (transferMode.value != TransferMode.WIFI) {
+            state.value = UiState(title = "请切换 WiFi 模式", detail = "刷新书籍列表需要 WiFi 上传通道", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        launch("E2-BOOKLIST") {
+            val resp = WifiTransfer.fetchBooks(applicationContext, dev.device, wifiListener())
+            main.post { bookListText.value = resp }
+            UiState(title = "书籍列表已刷新", detail = resp.take(200), tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startSendFont() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        val draft = fontDraft.value
+        if (draft == null) {
+            state.value = UiState(title = "未选择字库文件", detail = "请选择 261696 字节的中文字库 bin", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-FONT") {
+            val bytes = readUriBytes(draft.uri, 261696 + 1)
+            if (bytes.size != 261696) {
+                throw IOException("字库大小必须为 261696 字节（当前 ${bytes.size}）")
+            }
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadFont(applicationContext, dev.device, bytes, wifiListener())
+            } else {
+                ReaderTransfer.uploadFont(applicationContext, dev.device, bytes) { title, detail, progress ->
+                    stage(title, detail, progress)
+                }
+            }
+            UiState(title = "字库已上传", detail = "${draft.name} · ${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startSendMusic() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        val draft = musicDraft.value
+        if (draft == null) {
+            state.value = UiState(title = "未选择音乐文件", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-MUSIC") {
+            stage("压缩音频为 4:1 高速格式…", draft.name)
+            val ima = AudioConverter.toMono16kIma(applicationContext, draft.uri)
+            val base = draft.name.substringBeforeLast('.')
+            val targetName = "$base.ima"
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, wifiListener())
+            } else {
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext, dev.device, ReaderTransfer.DIR_MUSIC, targetName, ima, "高速上传音乐",
+                ) { title, detail, progress -> stage(title, detail, progress) }
+            }
+            UiState(title = "音乐上传成功", detail = "$targetName (${(ima.size + 1023) / 1024} KB) · ${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startSendVocab() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        val draft = vocabDraft.value
+        if (draft == null) {
+            state.value = UiState(title = "未选择词书文件", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-VOCAB") {
+            stage("读取词书文件…", draft.name)
+            val raw = readUriBytes(draft.uri, 4 * 1024 * 1024)
+            val lower = draft.name.lowercase()
+            val targetName = if (lower.endsWith(".csv") || lower.endsWith(".txt")) draft.name else "${draft.name}.txt"
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_VOCAB, targetName, raw, wifiListener())
+            } else {
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext, dev.device, ReaderTransfer.DIR_VOCAB, targetName, raw, "上传词书",
+                ) { title, detail, progress -> stage(title, detail, progress) }
+            }
+            UiState(title = "词书导入成功", detail = "$targetName (${(raw.size + 1023) / 1024} KB) · ${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startSendVocabAudio() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        val draft = vocabAudioDraft.value
+        if (draft == null) {
+            state.value = UiState(title = "未选择词书音频", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-VOCABAUDIO") {
+            stage("读取词书音频…", draft.name)
+            val raw = readUriBytes(draft.uri, 8 * 1024 * 1024)
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_VOCAB_AUDIO, draft.name, raw, wifiListener())
+            } else {
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext, dev.device, ReaderTransfer.DIR_VOCAB_AUDIO, draft.name, raw, "上传词书音频",
+                ) { title, detail, progress -> stage(title, detail, progress) }
+            }
+            UiState(title = "词书音频已上传", detail = "${draft.name} (${(raw.size + 1023) / 1024} KB) · ${mode.label}", tone = Tone.SUCCESS)
+        }
+    }
+
+    private fun startSendTts() = withPermissions {
+        stopScan()
+        val dev = requireReader() ?: return@withPermissions
+        val draft = ttsDraft.value
+        if (draft == null) {
+            state.value = UiState(title = "未选择语音模型", detail = "通常为 ltvox_hz_v1.bin", tone = Tone.WARNING)
+            return@withPermissions
+        }
+        if (!working.compareAndSet(false, true)) return@withPermissions
+        val mode = transferMode.value
+        launch("E2-TTS") {
+            stage("读取语音模型…", draft.name)
+            val raw = readUriBytes(draft.uri, 16 * 1024 * 1024)
+            if (mode == TransferMode.WIFI) {
+                WifiTransfer.uploadMedia(applicationContext, dev.device, ReaderTransfer.DIR_TTS, "ltvox_hz_v1.bin", raw, wifiListener())
+            } else {
+                ReaderTransfer.uploadCustomFile(
+                    applicationContext, dev.device, ReaderTransfer.DIR_TTS, "ltvox_hz_v1.bin", raw, "上传语音模型",
+                ) { title, detail, progress -> stage(title, detail, progress) }
+            }
+            UiState(
+                title = "语音模型已上传",
+                detail = "${draft.name} (${(raw.size + 1023) / 1024} KB)，请在设备【设置→测速】回灌 Flash · ${mode.label}",
+                tone = Tone.SUCCESS,
+            )
         }
     }
 

@@ -102,6 +102,10 @@
 #define MP_OP_OTA_END 0x53       /* [] 整包校验 + IRAM 自刷写当前第三方槽 + 软复位 */
 #define MP_OP_OTA_ABORT 0x54     /* [] 取消会话并恢复原界面 */
 
+/* 按需 WiFi SoftAP + HTTP 上传通道控制（0x6D，与既有 opcode 零冲突）：
+ *   [cmd u8] 0=查询 1=开启 2=关闭；应答见 mp_wifi.h。 */
+#define MP_OP_WIFI_CTRL 0x6D
+
 /* 0x1F1F 上的对时命令；后面 9 字节见 PORT_SPEC §7.5。 */
 #define MP_OP_SET_TIME 0xDD
 
@@ -128,6 +132,8 @@
 #define MP_ST_BAD_PARAM 0xFD      /* 包长/长度/参数非法 */
 #define MP_ST_BUSY 0xFE           /* 面板忙 / 请稍后重试 */
 #define MP_ST_FAIL 0xFF           /* 通用失败 / 槽不存在 / 长度不符 / 锁屏拒绝 */
+#define MP_ST_LOCKED   0xFB       /* 锁屏拒绝（0x65..0x67 上传类细分，与 SD 写失败区分） */
+#define MP_ST_SD_WRITE 0xFC       /* SD 卡建临时文件/写盘/重命名失败（与 RAM、锁屏区分） */
 
 /* 0x33 请求模式下 off 越界的结束标记（原厂语义，保留） */
 #define MP_ST_LOCK_END_OFF 0xFFu
@@ -185,8 +191,16 @@ uint8_t mp_ble_running(void);
 /* 开/关广播（设置页第 1 项、0x35）。 */
 void mp_ble_adv(uint8_t on);
 
+/* 应用任务周期调用：若“应广播但实际没广播”，立即重试拉起广播。
+ * 返回 1 表示连续多次失败，调用方应重启协议栈（mp_ble_stop + mp_ble_start）。 */
+uint8_t mp_ble_poll(void);
+
 uint8_t mp_ble_connected(void);
 uint16_t mp_ble_mtu(void);
+
+/* 广播/链路看门狗：应用主循环周期调用（mp_ble_req_get 内部已自动调用）。
+ * 未连接却不广播时重拉广播；连着但长时间无交互且无订阅时断开僵死链路。 */
+void mp_ble_watchdog(void);
 
 /* 发一条 notify（<= 244 B，且 <= MTU-3）。返回 0 成功；未连接/过长返回 -1。
  * 超长直接失败而不是让协议栈截断（0x33 回读必须整块 160 B，§7.3）。

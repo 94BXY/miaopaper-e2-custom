@@ -50,9 +50,21 @@ typedef struct {
 /* 采集当前固件与分区状态（只读，锁屏态也可安全调用）。 */
 void mp_ota_get_info(mp_ota_info_t *out);
 
-/* 启动一次固件接收会话。返回 MP_ST_OK 或 MP_ST_OTA_* / MP_ST_* 状态码。 */
+/* 0x51 目标槽选择（可选第 37 字节；缺省 0，兼容旧端/旧脚本）：
+ *   SELF  = 原地写当前运行的自制槽（原有自更新行为）；
+ *   STOCK = 写另一个槽（非运行槽/原厂槽），只接受 project_name="paperang_e2"
+ *           且带合法尾部 SHA-256 的镜像，不修改 otadata。 */
+#define MP_OTA_TARGET_SELF  0u
+#define MP_OTA_TARGET_STOCK 1u
+
+/* 启动一次固件接收会话（默认 SELF）。返回 MP_ST_OK 或 MP_ST_OTA_* / MP_ST_* 状态码。 */
 uint8_t mp_ota_begin(uint32_t total_len, const uint8_t sha256[32],
                      uint8_t batt_pct, bool batt_valid, bool charging);
+
+/* 带目标槽选择的接收会话启动。target_mode = MP_OTA_TARGET_SELF / MP_OTA_TARGET_STOCK。 */
+uint8_t mp_ota_begin_ex(uint32_t total_len, const uint8_t sha256[32],
+                        uint8_t batt_pct, bool batt_valid, bool charging,
+                        uint8_t target_mode);
 
 /* 写入一段顺序镜像数据（带显式偏移检查，每满 4 KiB 擦写并读回校验）。
  * written_out 非空时返回当前已确认接收的偏移（出错时用于指导对端重传）。 */
@@ -64,6 +76,13 @@ uint8_t mp_ota_verify_staged(uint8_t batt_pct, bool batt_valid, bool charging);
 
 /* 中止当前接收会话（清理 RAM 状态，对当前运行槽与官方槽零影响）。 */
 void mp_ota_abort(void);
+
+/* 兜底修复：把暂存区头改写成合法的 "MPOTASTG" v1，让蓝牙 OTA 通道重新可用。
+ * 只擦写 MP_OTA_STAGE_HDR_ADDR 这一个 4 KiB 扇区；绝不触碰 bootloader/分区表/
+ * otadata/NVS 与两个 app 槽（原厂槽永远保持原样）。
+ * 副作用：0x530000 处的 LTVOX 模型头会被覆盖，语音功能需重新灌模型。
+ * head_before 非空时回传改写前的 4 字节。返回 0=成功，>0=失败步骤码。 */
+int mp_ota_stage_repair(uint8_t head_before[4]);
 
 /* 仅在 mp_ota_verify_staged() 返回 MP_ST_OK 且外设已收尾后调用：
  * 进入纯 IRAM 关 Cache 覆写当前第三方运行槽并软复位（永不返回）。 */

@@ -33,7 +33,9 @@
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "esp_secure_boot.h"
+#include "psa/crypto.h"
 #include "sdkconfig.h"
+#include "spi_flash_mmap.h"
 
 #if defined(CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE) || defined(CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK)
 #error "stock restore writes ESP_OTA_IMG_UNDEFINED; build without OTA rollback/anti-rollback"
@@ -55,6 +57,105 @@ typedef struct {
     unsigned sector;
     uint32_t image_len;
 } stock_plan_t;
+
+static void set_detail(char *detail, size_t cap, const char *msg);
+
+/* ---- 统一读口：flash 内容一律用 mmap 读 ----------------------------------
+ * 实测（v19Q）：同一个地址 esp_flash_read 读出 ffedecdf dddfffff / ce cc cc cc…，
+ * mmap 却读出正确的 4c54564f 58533337。原因在 app 镜像头的 flash_mode 与实际
+ * 生效的 cache 模式不一致时，驱动层自己发的读命令参数是错的，而 cache 那条路是对的。
+ * 旧代码全用 esp_partition_read/esp_flash_read，于是在这种固件上把完整的原厂槽
+ * 误判成“没有 app 镜像”，把“恢复原厂”永久锁死。 */
+static bool mmap_read(uint32_t addr, void *dst, uint32_t len)
+{
+    if (len == 0u) {
+        return true;
+    }
+    const uint32_t gran = 0x10000u;
+    uint32_t start = addr & ~(gran - 1u);
+    uint32_t off = addr - start;
+    uint32_t map_len = ((off + len) + gran - 1u) & ~(gran - 1u);
+    const void *p = NULL;
+    spi_flash_mmap_handle_t h = 0;
+    if (spi_flash_mmap(start, map_len, SPI_FLASH_MMAP_DATA, &p, &h) != ESP_OK || !p) {
+        return false;
+    }
+    memcpy(dst, (const uint8_t *)p + off, len);
+    spi_flash_munmap(h);
+    return true;
+}
+
+/* 独立于 esp_image_verify 的镜像校验：只走 cache 读，段头逐段走完，
+ * 再核尾部的 SHA-256。esp_image_verify 内部是 esp_partition_read，读路径坏掉
+ * 时会误报，这里给第二条证据。 */
+static bool verify_image_via_mmap(const esp_partition_t *p, uint32_t *image_len_out,
+                                  char *detail, size_t cap)
+{
+    esp_image_header_t h;
+    if (!mmap_read(p->address, &h, sizeof(h))) {
+        set_detail(detail, cap, "原厂槽读取失败");
+        return false;
+    }
+    if (h.magic != ESP_IMAGE_HEADER_MAGIC) {
+        set_detail(detail, cap, "原厂槽没有 app 镜像");
+        return false;
+    }
+    if (h.segment_count < 1u || h.segment_count > ESP_IMAGE_MAX_SEGMENTS) {
+        set_detail(detail, cap, "镜像段数非法");
+        return false;
+    }
+    uint32_t off = sizeof(h);
+    for (unsigned i = 0; i < h.segment_count; i++) {
+        esp_image_segment_header_t seg;
+        if (!mmap_read(p->address + off, &seg, sizeof(seg))) {
+            set_detail(detail, cap, "段头读取失败");
+            return false;
+        }
+        off += sizeof(seg) + seg.data_len;
+        if (off >= p->size) {
+            set_detail(detail, cap, "镜像段越界");
+            return false;
+        }
+    }
+    /* 校验和占 1 B，且整块补齐到 16 字节边界（IDF process_checksum 的规则）；
+     * SHA-256 紧跟在补齐块之后，覆盖 [0, padded)。原厂 1.3.x 镜像就是
+     * 段结束 0x1e20b0 -> 补齐到 0x1e20c0 -> 哈希 0x1e20c0..0x1e20e0。 */
+    uint32_t padded = (off + 1u + 15u) & ~15u;
+    uint32_t total = padded + 32u;        /* + SHA-256 32 B */
+    if (total > p->size) {
+        set_detail(detail, cap, "镜像长度越界");
+        return false;
+    }
+
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    bool ok = psa_hash_setup(&op, PSA_ALG_SHA_256) == PSA_SUCCESS;
+    uint8_t buf[4096];
+    for (uint32_t o = 0; ok && o < padded; ) {
+        uint32_t n = (padded - o) > sizeof(buf) ? (uint32_t)sizeof(buf) : (padded - o);
+        ok = mmap_read(p->address + o, buf, n) &&
+             psa_hash_update(&op, buf, n) == PSA_SUCCESS;
+        o += n;
+    }
+    uint8_t want[32];
+    ok = ok && mmap_read(p->address + padded, want, sizeof(want));
+    uint8_t got[32];
+    size_t got_len = 0;
+    ok = ok && psa_hash_finish(&op, got, sizeof(got), &got_len) == PSA_SUCCESS &&
+         got_len == sizeof(got);
+    if (!ok) {
+        (void)psa_hash_abort(&op);
+        set_detail(detail, cap, "镜像哈希计算失败");
+        return false;
+    }
+    if (memcmp(got, want, sizeof(got)) != 0) {
+        set_detail(detail, cap, "原厂镜像 SHA-256 不符");
+        return false;
+    }
+    if (image_len_out) {
+        *image_len_out = total;
+    }
+    return true;
+}
 
 static void set_detail(char *detail, size_t cap, const char *msg)
 {
@@ -115,8 +216,11 @@ static recovery_rc_t validate_stock(const esp_partition_t *p, esp_app_desc_t *de
                                     uint32_t *image_len, char *detail, size_t cap)
 {
     uint8_t magic = 0;
-    if (esp_partition_read(p, 0, &magic, 1) != ESP_OK ||
-        magic != ESP_IMAGE_HEADER_MAGIC) {
+    if (!mmap_read(p->address, &magic, 1)) {
+        set_detail(detail, cap, "原厂槽读取失败");
+        return RECOVERY_ERR_NO_STOCK;
+    }
+    if (magic != ESP_IMAGE_HEADER_MAGIC) {
         set_detail(detail, cap, "原厂槽没有 app 镜像");
         return RECOVERY_ERR_NO_STOCK;
     }
@@ -129,19 +233,21 @@ static recovery_rc_t validate_stock(const esp_partition_t *p, esp_app_desc_t *de
     esp_image_metadata_t meta;
     memset(&meta, 0, sizeof(meta));
     esp_err_t err = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta);
-    if (err != ESP_OK || meta.image_len == 0 || meta.image_len > p->size) {
-        ESP_LOGW(TAG, "stock image verify failed: %s", esp_err_to_name(err));
-        set_detail(detail, cap, "原厂镜像校验失败");
-        return RECOVERY_ERR_NO_STOCK;
-    }
-    if (!meta.image.hash_appended) {
-        ESP_LOGW(TAG, "stock image has no appended SHA-256");
-        set_detail(detail, cap, "原厂镜像缺少 SHA-256");
-        return RECOVERY_ERR_NO_STOCK;
+    bool img_ok = (err == ESP_OK && meta.image_len != 0u && meta.image_len <= p->size &&
+                   meta.image.hash_appended);
+    uint32_t img_len = img_ok ? meta.image_len : 0u;
+    if (!img_ok) {
+        /* 驱动读路径可能被镜像头的 flash_mode 带偏：改用 mmap 复核一遍。 */
+        ESP_LOGW(TAG, "stock image verify via driver failed: %s; retry over mmap",
+                 esp_err_to_name(err));
+        if (!verify_image_via_mmap(p, &img_len, detail, cap)) {
+            return RECOVERY_ERR_NO_STOCK;
+        }
+        ESP_LOGW(TAG, "stock image accepted by mmap verification (%" PRIu32 " B)", img_len);
     }
 
     /* esp_app_desc_t 固定在 app 镜像 0x20 处(24 B 镜像头 + 8 B 段头)。 */
-    if (esp_partition_read(p, 0x20, desc, sizeof(*desc)) != ESP_OK ||
+    if (!mmap_read(p->address + 0x20u, desc, sizeof(*desc)) ||
         desc->magic_word != ESP_APP_DESC_MAGIC_WORD) {
         set_detail(detail, cap, "原厂镜像描述符无效");
         return RECOVERY_ERR_NO_STOCK;
@@ -153,7 +259,7 @@ static recovery_rc_t validate_stock(const esp_partition_t *p, esp_app_desc_t *de
         return RECOVERY_ERR_NO_STOCK;
     }
 
-    *image_len = meta.image_len;
+    *image_len = img_len;
     return RECOVERY_OK;
 }
 
@@ -175,8 +281,8 @@ static bool next_boot_entry(const esp_partition_t *ota,
 {
     esp_ota_select_entry_t entry[2];
     for (unsigned i = 0; i < 2; i++) {
-        if (esp_partition_read(ota, i * SECTOR_BYTES, &entry[i],
-                               sizeof(entry[i])) != ESP_OK) {
+        if (!mmap_read(ota->address + i * SECTOR_BYTES, &entry[i],
+                       sizeof(entry[i]))) {
             return false;
         }
     }
@@ -195,7 +301,7 @@ static bool selected_slot(const esp_partition_t *ota,
     esp_ota_select_entry_t e[2];
     int best = -1;
     for (unsigned i = 0; i < 2; i++) {
-        if (esp_partition_read(ota, i * SECTOR_BYTES, &e[i], sizeof(e[i])) != ESP_OK) {
+        if (!mmap_read(ota->address + i * SECTOR_BYTES, &e[i], sizeof(e[i]))) {
             return false;
         }
         if (ota_entry_valid(&e[i]) && (best < 0 || e[i].ota_seq > e[best].ota_seq)) {
@@ -369,7 +475,7 @@ recovery_rc_t recovery_stock_commit(char *detail, size_t detail_len)
     }
 
     esp_ota_select_entry_t rb;
-    if (esp_partition_read(plan.otadata, off, &rb, sizeof(rb)) != ESP_OK ||
+    if (!mmap_read(plan.otadata->address + off, &rb, sizeof(rb)) ||
         memcmp(&rb, &e, sizeof(e)) != 0) {
         ESP_LOGE(TAG, "otadata readback mismatch");
         set_detail(detail, detail_len, "otadata 回读不一致");

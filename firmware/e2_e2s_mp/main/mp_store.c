@@ -398,7 +398,9 @@ static int load_catalog_locked(void)
             read_catalog_file(MP_CATALOG_BAK) == 0) {
             if (flush_catalog_locked() == 0) {
                 ESP_LOGW(TAG, "catalog recovered from .tmp/.bak");
-                return 1;
+                /* 目录已从备份完整恢复并落盘，按正常处理：不再让 app 弹
+                 * “读不到内置存储”，否则用户会以为书全丢了。 */
+                return 0;
             }
             set_err("catalog recovery failed");
             return -1;
@@ -1240,10 +1242,11 @@ void mp_settings_defaults(void)
     mp_settings.lock_display = MP_LOCK_DISP_IMAGE;
     mp_settings.backlight_level = MP_BACKLIGHT_DEFAULT;
     mp_settings.read_dir = MP_READ_DIR_LANDSCAPE;
-    mp_settings.read_font_px = 14;          /* 默认 14px (支持 10/12/14 三档) */
+    mp_settings.read_font_px = 14;          /* 默认 14px (支持 10/12/14/16 四档) */
     mp_settings.clock_style = 0;            /* 默认样式 0: 极简大字 */
     mp_settings.active_wp_slot = 0;         /* 默认壁纸槽 1 */
     mp_settings.vocab_mode = MP_VOCAB_MODE_EN2CN;
+    mp_settings.tts_speed = 4;              /* 默认语速 4（较快；设置文件旧版无此项时也落这里） */
 }
 
 int mp_settings_load(void)
@@ -1271,9 +1274,16 @@ int mp_settings_load(void)
         mp_settings.read_dir =
             (buf[10] == MP_READ_DIR_PORTRAIT) ? MP_READ_DIR_PORTRAIT : MP_READ_DIR_LANDSCAPE;
         mp_settings.read_font_px =
-            (buf[11] == 10u || buf[11] == 12u || buf[11] == 14u) ? buf[11] : 14u;
+            (buf[11] == 10u || buf[11] == 12u || buf[11] == 14u || buf[11] == 16u)
+                ? buf[11]
+                : 14u;
         mp_settings.clock_style = buf[12] % MP_CLOCK_STYLE_COUNT;
-        mp_settings.active_wp_slot = buf[13] % MP_WP_SLOT_COUNT;
+        mp_settings.active_wp_slot = (buf[13] & 0x0Fu) % MP_WP_SLOT_COUNT;
+        /* 高 4 位存 tts_speed+1（1..6）；旧文件为 0 -> 用默认 4 */
+        {
+            uint8_t sp_enc = (uint8_t)(buf[13] >> 4);
+            mp_settings.tts_speed = (sp_enc >= 1u && sp_enc <= 6u) ? (uint8_t)(sp_enc - 1u) : 4u;
+        }
         mp_settings.vocab_mode =
             (buf[14] == MP_VOCAB_MODE_CN2EN) ? MP_VOCAB_MODE_CN2EN : MP_VOCAB_MODE_EN2CN;
     }
@@ -1306,11 +1316,12 @@ int mp_settings_save(void)
                   ? MP_READ_DIR_PORTRAIT
                   : MP_READ_DIR_LANDSCAPE;
     buf[11] = (mp_settings.read_font_px == 10u || mp_settings.read_font_px == 12u ||
-               mp_settings.read_font_px == 14u)
+               mp_settings.read_font_px == 14u || mp_settings.read_font_px == 16u)
                   ? mp_settings.read_font_px
                   : 14u;
     buf[12] = mp_settings.clock_style % MP_CLOCK_STYLE_COUNT;
-    buf[13] = mp_settings.active_wp_slot % MP_WP_SLOT_COUNT;
+    buf[13] = (uint8_t)((mp_settings.active_wp_slot % MP_WP_SLOT_COUNT) |
+                        ((uint8_t)(((mp_settings.tts_speed > 5u ? 5u : mp_settings.tts_speed) + 1u)) << 4));
     buf[14] = (mp_settings.vocab_mode == MP_VOCAB_MODE_CN2EN)
                   ? MP_VOCAB_MODE_CN2EN
                   : MP_VOCAB_MODE_EN2CN;

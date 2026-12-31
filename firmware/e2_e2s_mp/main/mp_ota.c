@@ -2,7 +2,10 @@
  *
  * 安全红线：
  *   1. 绝不写入 Bootloader(0x0)、分区表(0x8000)、NVS(0x9000)、otadata(0xF000)、
- *      phy_init(0x11000)、原厂字体区(0x480000..0x528884) 以及官方原厂 App 槽；
+ *      phy_init(0x11000)、原厂字体区(0x480000..0x528884)；
+ *      自更新（SELF）模式绝不写入官方原厂 App 槽；新增的 STOCK 模式只写
+ *      “非运行槽”（由 esp_ota_get_next_update_partition 动态计算），且强制
+ *      校验 project_name=="paperang_e2" + 尾部 appended SHA-256，绝不写 otadata；
  *   2. 永远通过 esp_ota_get_running_partition() 动态定位当前运行第三方槽，并二次
  *      确认当前槽 project_name 不是 "paperang_e2"；
  *   3. 暂存镜像本体严格 64 KiB 对齐到 0x540000，落盘前先验证该区为全 0xFF 或已带
@@ -36,10 +39,14 @@
 #include "psa/crypto.h"
 #include "sdkconfig.h"
 #include "soc/timer_group_struct.h"
+#include "spi_flash_mmap.h"
 
 #include "mp_ble.h"
 
 static const char *TAG = "mp_ota";
+
+/* 前向声明：下面若干判定函数都要用它（定义在文件中部）。 */
+static bool flash_read_via_mmap(uint32_t addr, void *dst, uint32_t len);
 
 #define OTA_SECTOR_SIZE     0x1000u
 #define OTA_ALIGN_64K       0x10000u
@@ -69,6 +76,7 @@ static uint32_t s_buf_fill;
 static uint32_t s_sector_base;
 static uint32_t s_target_addr;
 static uint32_t s_target_size;
+static uint8_t s_target_mode;
 static uint8_t s_expected_sha256[32];
 
 static uint32_t align_up_4k(uint32_t n)
@@ -174,12 +182,132 @@ static bool detect_other_slot_is_stock(const esp_partition_t *run)
     }
     esp_app_desc_t desc;
     memset(&desc, 0, sizeof(desc));
-    if (esp_partition_read(other, 0x20, &desc, sizeof(desc)) != ESP_OK) {
+    if (!flash_read_via_mmap(other->address + 0x20u, &desc, sizeof(desc))) {
         return false;
     }
     return desc.magic_word == ESP_APP_DESC_MAGIC_WORD &&
            strncmp(desc.project_name, OTA_STOCK_PROJECT,
                    sizeof(desc.project_name)) == 0;
+}
+
+/* ---- 统一读口：一律走 mmap，绝不信任 esp_flash_read -------------------
+ * v19Q 的实测证据：同一个 0x530000，esp_flash_read 读出 ffedecdf dddfffff，
+ * mmap 读出 4c54564f 58533337（正确的模型头）；连另一槽的 app_desc 也被读成
+ * ce cc cc cc…。原因是 app 镜像头的 flash_mode 与实际生效的 cache 模式不一致时，
+ * 驱动层自己的读命令参数是错的，而 cache 那条路是对的。
+ * 旧代码用 esp_flash_read 做“准入判定”和“回读校验”，结果把好区域判成脏
+ * （STAGE_NON_BLANK）、把写成功的头判成失败（repair 返回 6），活活堵死唯一的
+ * 远程通道。所以这里所有判定都改成 mmap。 */
+static bool flash_read_via_mmap(uint32_t addr, void *dst, uint32_t len)
+{
+    if (len == 0u) {
+        return true;
+    }
+    const uint32_t gran = OTA_ALIGN_64K;
+    uint32_t start = addr & ~(gran - 1u);
+    uint32_t off = addr - start;
+    uint32_t end = addr + len;
+    uint32_t map_len = ((end - start) + gran - 1u) & ~(gran - 1u);
+    const void *p = NULL;
+    spi_flash_mmap_handle_t h = 0;
+    if (spi_flash_mmap(start, map_len, SPI_FLASH_MMAP_DATA, &p, &h) != ESP_OK || !p) {
+        return false;
+    }
+    memcpy(dst, (const uint8_t *)p + off, len);
+    spi_flash_munmap(h);
+    return true;
+}
+
+/* 用 mmap 复核暂存镜像的结构（esp_image_verify 内部走 esp_partition_read，
+ * 读路径被镜像头带偏时会误报「镜像不合法」，从而把刚上传成功的固件拒掉）。 */
+static bool staged_image_ok_via_mmap(uint32_t addr, uint32_t expect_len)
+{
+    esp_image_header_t h;
+    if (!flash_read_via_mmap(addr, &h, sizeof(h))) {
+        return false;
+    }
+    if (h.magic != ESP_IMAGE_HEADER_MAGIC ||
+        h.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID ||
+        h.segment_count < 1u || h.segment_count > ESP_IMAGE_MAX_SEGMENTS) {
+        return false;
+    }
+    uint32_t off = sizeof(h);
+    for (unsigned i = 0; i < h.segment_count; i++) {
+        esp_image_segment_header_t seg;
+        if (!flash_read_via_mmap(addr + off, &seg, sizeof(seg))) {
+            return false;
+        }
+        off += sizeof(seg) + seg.data_len;
+        if (off >= MP_OTA_MAX_IMAGE_SIZE) {
+            return false;
+        }
+    }
+    /* 校验和 1 B，整块补齐到 16 字节边界（IDF process_checksum 规则），哈希紧跟其后。 */
+    return (((off + 1u + 15u) & ~15u) + 32u) == expect_len;
+}
+
+/* 用 mmap 复核暂存镜像尾部的 appended SHA-256（原厂镜像必须带合法哈希，
+ * 否则 recovery_stock_commit 与 bootloader 的校验会拒绝）。 */
+static bool staged_appended_sha256_ok(uint32_t addr, uint32_t total_len)
+{
+    esp_image_header_t h;
+    if (!flash_read_via_mmap(addr, &h, sizeof(h))) {
+        return false;
+    }
+    if (h.magic != ESP_IMAGE_HEADER_MAGIC ||
+        h.segment_count < 1u || h.segment_count > ESP_IMAGE_MAX_SEGMENTS) {
+        return false;
+    }
+    uint32_t off = sizeof(h);
+    for (unsigned i = 0; i < h.segment_count; i++) {
+        esp_image_segment_header_t seg;
+        if (!flash_read_via_mmap(addr + off, &seg, sizeof(seg))) {
+            return false;
+        }
+        off += sizeof(seg) + seg.data_len;
+        if (off >= MP_OTA_MAX_IMAGE_SIZE) {
+            return false;
+        }
+    }
+    uint32_t padded = (off + 1u + 15u) & ~15u;
+    if (padded + 32u != total_len) {
+        return false;
+    }
+
+    psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+    if (psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        return false;
+    }
+    uint32_t pos = 0;
+    bool ok = true;
+    while (pos < padded) {
+        uint32_t n = padded - pos;
+        if (n > OTA_SECTOR_SIZE) {
+            n = OTA_SECTOR_SIZE;
+        }
+        if (!flash_read_via_mmap(addr + pos, s_ota_verify_buf, n) ||
+            psa_hash_update(&op, (const uint8_t *)s_ota_verify_buf, n) != PSA_SUCCESS) {
+            ok = false;
+            break;
+        }
+        pos += n;
+    }
+    uint8_t digest[32];
+    size_t digest_len = 0;
+    uint8_t tail[32];
+    if (ok) {
+        if (psa_hash_finish(&op, digest, sizeof(digest), &digest_len) != PSA_SUCCESS ||
+            digest_len != 32u) {
+            ok = false;
+        }
+    } else {
+        (void)psa_hash_abort(&op);
+    }
+    if (ok && (!flash_read_via_mmap(addr + padded, tail, sizeof(tail)) ||
+               memcmp(digest, tail, 32u) != 0)) {
+        ok = false;
+    }
+    return ok;
 }
 
 /* 检查区间 [addr, addr + len) 是否全部为擦除态 0xFF；遇非 0xFF 或读失败写入诊断信息。 */
@@ -192,7 +320,7 @@ static bool flash_region_is_blank(uint32_t addr, uint32_t len,
         if (n > OTA_SECTOR_SIZE) {
             n = OTA_SECTOR_SIZE;
         }
-        if (esp_flash_read(NULL, s_ota_verify_buf, addr + off, n) != ESP_OK) {
+        if (!flash_read_via_mmap(addr + off, s_ota_verify_buf, n)) {
             if (reason_out) {
                 *reason_out = MP_OTA_REASON_FLASH_READ_ERR;
             }
@@ -222,7 +350,7 @@ static bool flash_region_is_blank(uint32_t addr, uint32_t len,
 static bool stage_detect_legacy_badapple(uint32_t flash_size, uint32_t *bapl_end_out)
 {
     uint8_t hdr[16] __attribute__((aligned(4)));
-    if (esp_flash_read(NULL, hdr, MP_OTA_STAGE_HDR_ADDR, sizeof(hdr)) != ESP_OK) {
+    if (!flash_read_via_mmap(MP_OTA_STAGE_HDR_ADDR, hdr, sizeof(hdr))) {
         return false;
     }
     if (memcmp(hdr, "BAPL", 4) != 0 || hdr[4] != 1u) {
@@ -239,7 +367,7 @@ static bool stage_detect_legacy_badapple(uint32_t flash_size, uint32_t *bapl_end
 
     uint32_t last_ent_addr = MP_OTA_STAGE_HDR_ADDR + 16u + (count - 1u) * 8u;
     uint8_t last_ent[8] __attribute__((aligned(4)));
-    if (esp_flash_read(NULL, last_ent, last_ent_addr, sizeof(last_ent)) != ESP_OK) {
+    if (!flash_read_via_mmap(last_ent_addr, last_ent, sizeof(last_ent))) {
         return false;
     }
     uint32_t last_off = read_le32(last_ent);
@@ -267,7 +395,7 @@ static bool stage_region_ready(uint32_t total_len, uint32_t flash_size,
 {
     ota_stage_hdr_t hdr;
     memset(&hdr, 0, sizeof(hdr));
-    if (esp_flash_read(NULL, &hdr, MP_OTA_STAGE_HDR_ADDR, sizeof(hdr)) != ESP_OK) {
+    if (!flash_read_via_mmap(MP_OTA_STAGE_HDR_ADDR, &hdr, sizeof(hdr))) {
         if (reason_out) {
             *reason_out = MP_OTA_REASON_FLASH_READ_ERR;
         }
@@ -276,6 +404,17 @@ static bool stage_region_ready(uint32_t total_len, uint32_t flash_size,
         }
         return false;
     }
+    /* esp-tts 语音数据（mp_tts）合法占用：OTA 上传时可直接覆盖，朗读前自动从 SD 回灌 */
+    if (memcmp(hdr.magic, "xiaole_2", 8) == 0) {
+        return true;
+    }
+    /* LtVox 模型缓存（mp_ltvox）占用同一块 Flash：它只是可再生的缓存，
+     * SD 卡里有原文件，开机自动回灌。允许 OTA 直接覆盖 —— 否则模型一装，
+     * 蓝牙 OTA 就被判 STAGE_DIRTY，等于把唯一的远程救命通道堵死。 */
+    if (memcmp(hdr.magic, "LTVOXS3v", 8) == 0) {
+        return true;
+    }
+    
     if (memcmp(hdr.magic, OTA_STAGE_MAGIC, 8) == 0 &&
         hdr.version == OTA_STAGE_HDR_VER) {
         return true;
@@ -409,11 +548,84 @@ void mp_ota_get_info(mp_ota_info_t *out)
     }
 }
 
-uint8_t mp_ota_begin(uint32_t total_len, const uint8_t sha256[32],
-                     uint8_t batt_pct, bool batt_valid, bool charging)
+/* ---- 兜底：修复暂存区头，恢复蓝牙 OTA 通道 -------------------------------
+ * 只擦写 MP_OTA_STAGE_HDR_ADDR 这一个 4 KiB 扇区，把头部写成合法的
+ * "MPOTASTG" v1；stage_region_ready() 认这个魔数就直接放行，不再全扫数据区，
+ * 所以不需要擦掉 2 MB 模型/残骸。
+ * 返回码：0=成功 1=地址红线 2=读失败 3=擦失败 4=写失败 5=回读失败 6=回读不符 */
+int mp_ota_stage_repair(uint8_t head_before[4])
+{
+    /* 红线 0：暂存区头必须落在两个 app 槽(0x20000..0x400000)之外的空白区。
+     * 任何配置漂移都在这里挡住——绝不写原厂槽。 */
+    if (MP_OTA_STAGE_HDR_ADDR < 0x400000u ||
+        (MP_OTA_STAGE_HDR_ADDR % OTA_SECTOR_SIZE) != 0u) {
+        return 1;
+    }
+
+    uint8_t hb[4] = { 0 };
+    if (!flash_read_via_mmap(MP_OTA_STAGE_HDR_ADDR, s_ota_verify_buf,
+                             OTA_SECTOR_SIZE)) {
+        return 2;
+    }
+    memcpy(hb, (const void *)s_ota_verify_buf, 4u);
+    if (head_before) {
+        memcpy(head_before, hb, 4u);
+    }
+
+    ota_stage_hdr_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    memcpy(hdr.magic, OTA_STAGE_MAGIC, sizeof(hdr.magic));
+    hdr.version = OTA_STAGE_HDR_VER;
+    hdr.total_len = 0u;
+
+    /* 整扇区写 0xFF 再盖一个合法头：既清掉残骸，又一眼被认作暂存区。 */
+    memset(s_ota_verify_buf, 0xFF, OTA_SECTOR_SIZE);
+    memcpy(s_ota_verify_buf, &hdr, sizeof(hdr));
+    /* 期望值留一份副本，回读按整扇区逐字节比，不再只看魔数。 */
+    memcpy(s_ota_copy_buf, s_ota_verify_buf, OTA_SECTOR_SIZE);
+
+    if (esp_flash_erase_region(NULL, MP_OTA_STAGE_HDR_ADDR, OTA_SECTOR_SIZE) != ESP_OK) {
+        return 3;
+    }
+    if (esp_flash_write(NULL, s_ota_verify_buf, MP_OTA_STAGE_HDR_ADDR,
+                        OTA_SECTOR_SIZE) != ESP_OK) {
+        return 4;
+    }
+    /* 回读同样走 mmap：v19Q 上 esp_flash_read 读回来是乱码，曾把写成功的头
+     * 判成“回读不符(6)”，把唯一的远程通道彻底锁死。 */
+    if (!flash_read_via_mmap(MP_OTA_STAGE_HDR_ADDR, s_ota_verify_buf,
+                             OTA_SECTOR_SIZE)) {
+        return 5;
+    }
+    if (memcmp(s_ota_verify_buf, s_ota_copy_buf, OTA_SECTOR_SIZE) != 0) {
+        return 6;
+    }
+
+    /* 只读复核原厂槽：修完必须和修之前一模一样。 */
+    const esp_partition_t *stock = esp_partition_find_first(
+        ESP_PARTITION_TYPE_APP, ESP_PARTITION_SUBTYPE_APP_OTA_0, NULL);
+    if (stock) {
+        esp_app_desc_t sd;
+        memset(&sd, 0, sizeof(sd));
+        if (flash_read_via_mmap(stock->address + 0x20u, &sd, sizeof(sd)) &&
+            sd.magic_word == ESP_APP_DESC_MAGIC_WORD) {
+            ESP_LOGW(TAG, "stock slot 0x%06x stays intact (project %.32s)",
+                     (unsigned)stock->address, sd.project_name);
+        }
+    }
+
+    ESP_LOGW(TAG, "stage header repaired (head_before=%02x%02x%02x%02x)",
+             hb[0], hb[1], hb[2], hb[3]);
+    return 0;
+}
+
+uint8_t mp_ota_begin_ex(uint32_t total_len, const uint8_t sha256[32],
+                        uint8_t batt_pct, bool batt_valid, bool charging,
+                        uint8_t target_mode)
 {
     if (!sha256 || total_len < MP_OTA_MIN_IMAGE_SIZE ||
-        total_len > MP_OTA_MAX_IMAGE_SIZE) {
+        total_len > MP_OTA_MAX_IMAGE_SIZE ||
+        (target_mode != MP_OTA_TARGET_SELF && target_mode != MP_OTA_TARGET_STOCK)) {
         return MP_ST_BAD_PARAM;
     }
     if (batt_valid && !charging && batt_pct < MP_OTA_MIN_BATT_PCT) {
@@ -436,9 +648,39 @@ uint8_t mp_ota_begin(uint32_t total_len, const uint8_t sha256[32],
     }
 
     const esp_partition_t *run = validated_running_slot();
-    if (!run || total_len > run->size) {
-        ESP_LOGW(TAG, "ota rejected: invalid running slot or image too large");
+    if (!run) {
+        ESP_LOGW(TAG, "ota rejected: invalid running slot");
         return MP_ST_BAD_PARAM;
+    }
+    const esp_partition_t *target = run;
+    if (target_mode == MP_OTA_TARGET_STOCK) {
+        /* 独立通道：目标固定为非运行槽（原厂槽），与运行槽严格不同。 */
+        const esp_partition_t *other = esp_ota_get_next_update_partition(run);
+        if (!is_ota_app_part(other) || other->address == run->address ||
+            other->encrypted || other->readonly) {
+            ESP_LOGW(TAG, "ota stock rejected: no valid other slot");
+            return MP_ST_BAD_PARAM;
+        }
+        target = other;
+    }
+    if (total_len > target->size) {
+        ESP_LOGW(TAG, "ota rejected: image too large (%u > %u)",
+                 (unsigned)total_len, (unsigned)target->size);
+        return MP_ST_BAD_PARAM;
+    }
+    if (target_mode == MP_OTA_TARGET_SELF) {
+        /* 红线 1：自更新模式目标槽里存的若是官方原厂镜像，一律拒绝覆写
+         * （禁止擦除原厂固件；与槽号无关，只看槽内 app 描述符）。 */
+        esp_app_desc_t slot_desc;
+        memset(&slot_desc, 0, sizeof(slot_desc));
+        if (esp_partition_read(run, 0x20, &slot_desc, sizeof(slot_desc)) == ESP_OK &&
+            slot_desc.magic_word == ESP_APP_DESC_MAGIC_WORD &&
+            strncmp(slot_desc.project_name, OTA_STOCK_PROJECT,
+                    sizeof(slot_desc.project_name)) == 0) {
+            ESP_LOGW(TAG, "ota rejected: target slot 0x%06x holds stock firmware",
+                     (unsigned)run->address);
+            return MP_ST_FAIL;
+        }
     }
     if (!stage_region_clear_of_partitions(total_len, flash_size, head)) {
         ESP_LOGW(TAG, "ota rejected: stage overlaps partition %02x%02x%02x%02x",
@@ -480,16 +722,25 @@ uint8_t mp_ota_begin(uint32_t total_len, const uint8_t sha256[32],
     s_written = 0;
     s_buf_fill = 0;
     s_sector_base = 0;
-    s_target_addr = run->address;
-    s_target_size = run->size;
+    s_target_addr = target->address;
+    s_target_size = target->size;
+    s_target_mode = target_mode;
     memcpy(s_expected_sha256, sha256, 32);
     memset(s_ota_copy_buf, 0xFF, sizeof(s_ota_copy_buf));
 
-    ESP_LOGI(TAG, "ota begin: len=%u target=0x%06x(slot=%u) stage=0x%06x",
-             (unsigned)total_len, (unsigned)s_target_addr,
-             (unsigned)(run->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN),
+    ESP_LOGI(TAG, "ota begin: len=%u mode=%u target=0x%06x(slot=%u) stage=0x%06x",
+             (unsigned)total_len, (unsigned)target_mode,
+             (unsigned)s_target_addr,
+             (unsigned)(target->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN),
              (unsigned)MP_OTA_STAGE_DATA_ADDR);
     return MP_ST_OK;
+}
+
+uint8_t mp_ota_begin(uint32_t total_len, const uint8_t sha256[32],
+                     uint8_t batt_pct, bool batt_valid, bool charging)
+{
+    return mp_ota_begin_ex(total_len, sha256, batt_pct, batt_valid, charging,
+                           MP_OTA_TARGET_SELF);
 }
 
 static uint8_t flush_stage_sector(void)
@@ -587,8 +838,7 @@ static bool verify_staged_sha256(void)
         if (n > OTA_SECTOR_SIZE) {
             n = OTA_SECTOR_SIZE;
         }
-        if (esp_flash_read(NULL, s_ota_verify_buf,
-                           MP_OTA_STAGE_DATA_ADDR + off, n) != ESP_OK ||
+        if (!flash_read_via_mmap(MP_OTA_STAGE_DATA_ADDR + off, s_ota_verify_buf, n) ||
             psa_hash_update(&op, (const uint8_t *)s_ota_verify_buf, n) != PSA_SUCCESS) {
             ok = false;
             break;
@@ -645,31 +895,79 @@ uint8_t mp_ota_verify_staged(uint8_t batt_pct, bool batt_valid, bool charging)
     esp_image_metadata_t meta;
     memset(&meta, 0, sizeof(meta));
     esp_err_t err = esp_image_verify(ESP_IMAGE_VERIFY_SILENT, &pos, &meta);
-    if (err != ESP_OK || meta.image.magic != ESP_IMAGE_HEADER_MAGIC ||
-        meta.image.chip_id != CONFIG_IDF_FIRMWARE_CHIP_ID ||
-        !meta.image.hash_appended || meta.image_len != s_total_len) {
-        ESP_LOGW(TAG, "ota verify: esp_image_verify failed err=%s chip=%u len=%u/%u",
+    bool img_ok = (err == ESP_OK && meta.image.magic == ESP_IMAGE_HEADER_MAGIC &&
+                   meta.image.chip_id == CONFIG_IDF_FIRMWARE_CHIP_ID &&
+                   meta.image.hash_appended && meta.image_len == s_total_len);
+    if (!img_ok) {
+        /* 读路径可能被 app 镜像头的 flash_mode 带偏：改走 mmap 复核结构与长度。 */
+        ESP_LOGW(TAG, "ota verify: esp_image_verify err=%s chip=%u len=%u/%u; retry over mmap",
                  esp_err_to_name(err), (unsigned)meta.image.chip_id,
                  (unsigned)meta.image_len, (unsigned)s_total_len);
+        img_ok = staged_image_ok_via_mmap(MP_OTA_STAGE_DATA_ADDR, s_total_len);
+        if (img_ok) {
+            ESP_LOGW(TAG, "ota verify: accepted by mmap structural check");
+        }
+    }
+    if (!img_ok) {
         return MP_ST_OTA_BAD_IMAGE;
     }
 
-    /* 校验 3：检查 esp_app_desc_t 魔数与 project_name，防止刷入非本阅读器镜像。 */
+    /* 校验 3：检查 esp_app_desc_t 魔数与 project_name，防止刷入错误类型的镜像。
+     *   SELF 模式：自制固件写运行槽；若上传的是合法原厂镜像（project_name=paperang_e2
+     *   且尾部 SHA-256 合法），自动路由到非运行槽，方便手机 App 直接刷补丁原厂镜像。
+     *   STOCK 模式：只接受原厂镜像并复核尾部 SHA-256。 */
     esp_app_desc_t desc;
     memset(&desc, 0, sizeof(desc));
-    if (esp_flash_read(NULL, &desc, MP_OTA_STAGE_DATA_ADDR + 0x20u,
-                       sizeof(desc)) != ESP_OK ||
-        desc.magic_word != ESP_APP_DESC_MAGIC_WORD ||
-        strncmp(desc.project_name, OTA_TARGET_PROJECT,
-                sizeof(desc.project_name)) != 0) {
-        ESP_LOGW(TAG, "ota verify: bad app desc or project '%.32s'",
-                 desc.project_name);
+    if (!flash_read_via_mmap(MP_OTA_STAGE_DATA_ADDR + 0x20u, &desc, sizeof(desc)) ||
+        desc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+        ESP_LOGW(TAG, "ota verify: bad app desc");
         return MP_ST_OTA_BAD_IMAGE;
     }
+    if (s_target_mode == MP_OTA_TARGET_SELF &&
+        strncmp(desc.project_name, OTA_STOCK_PROJECT, sizeof(desc.project_name)) == 0) {
+        const esp_partition_t *other_run = validated_running_slot();
+        const esp_partition_t *other =
+            other_run ? esp_ota_get_next_update_partition(other_run) : NULL;
+        if (!other_run || !is_ota_app_part(other) || other->address == other_run->address ||
+            other->encrypted || other->readonly || aligned_len > other->size) {
+            ESP_LOGW(TAG, "ota verify: stock auto-route rejected (no valid other slot)");
+            return MP_ST_OTA_BAD_IMAGE;
+        }
+        if (!staged_appended_sha256_ok(MP_OTA_STAGE_DATA_ADDR, s_total_len)) {
+            ESP_LOGW(TAG, "ota verify: stock auto-route appended SHA-256 invalid");
+            return MP_ST_OTA_BAD_IMAGE;
+        }
+        s_target_mode = MP_OTA_TARGET_STOCK;
+        s_target_addr = other->address;
+        s_target_size = other->size;
+        ESP_LOGW(TAG, "ota verify: stock image auto-routed to slot 0x%06x",
+                 (unsigned)s_target_addr);
+    } else {
+        const char *want_project =
+            (s_target_mode == MP_OTA_TARGET_STOCK) ? OTA_STOCK_PROJECT : OTA_TARGET_PROJECT;
+        if (strncmp(desc.project_name, want_project, sizeof(desc.project_name)) != 0) {
+            ESP_LOGW(TAG, "ota verify: bad project '%.32s'", desc.project_name);
+            return MP_ST_OTA_BAD_IMAGE;
+        }
+        if (s_target_mode == MP_OTA_TARGET_STOCK &&
+            !staged_appended_sha256_ok(MP_OTA_STAGE_DATA_ADDR, s_total_len)) {
+            ESP_LOGW(TAG, "ota verify: stock image appended SHA-256 invalid");
+            return MP_ST_OTA_BAD_IMAGE;
+        }
+    }
 
-    /* 校验 4：二次确认目标槽仍是合法第三方运行槽且不越界。 */
+    /* 校验 4：二次确认目标槽仍是预期槽且不越界。 */
     const esp_partition_t *run = validated_running_slot();
-    if (!run || run->address != s_target_addr || aligned_len > run->size) {
+    if (!run) {
+        return MP_ST_FAIL;
+    }
+    if (s_target_mode == MP_OTA_TARGET_STOCK) {
+        const esp_partition_t *other = esp_ota_get_next_update_partition(run);
+        if (!is_ota_app_part(other) || other->address == run->address ||
+            other->address != s_target_addr || aligned_len > other->size) {
+            return MP_ST_FAIL;
+        }
+    } else if (run->address != s_target_addr || aligned_len > run->size) {
         return MP_ST_FAIL;
     }
 
@@ -687,6 +985,7 @@ void mp_ota_abort(void)
     s_written = 0;
     s_buf_fill = 0;
     s_sector_base = 0;
+    s_target_mode = MP_OTA_TARGET_SELF;
 }
 
 /* 关 Cache 后专用的无 OS 回调表（全函数驻留 IRAM，零锁/零 yield/零阻塞）。 */
@@ -878,7 +1177,17 @@ void __attribute__((noreturn)) mp_ota_apply_and_reboot(void)
     uint8_t reason = MP_OTA_REASON_OK;
     uint8_t flash_mb = 0;
     const esp_partition_t *run = validated_running_slot();
-    if (!s_verified || !run || run->address != s_target_addr ||
+    bool target_ok = false;
+    if (run) {
+        if (s_target_mode == MP_OTA_TARGET_STOCK) {
+            const esp_partition_t *other = esp_ota_get_next_update_partition(run);
+            target_ok = is_ota_app_part(other) && other->address != run->address &&
+                        other->address == s_target_addr;
+        } else {
+            target_ok = (run->address == s_target_addr);
+        }
+    }
+    if (!s_verified || !run || !target_ok ||
         !env_supports_self_ota(&flash_size, &reason, &flash_mb) ||
         !esp_flash_default_chip || !esp_flash_default_chip->chip_drv) {
         ESP_LOGE(TAG, "ota apply aborted: invalid state reason=%u", (unsigned)reason);
@@ -893,8 +1202,8 @@ void __attribute__((noreturn)) mp_ota_apply_and_reboot(void)
     }
 
     uint32_t expected_w0 = 0;
-    if (esp_flash_read(NULL, &expected_w0, MP_OTA_STAGE_DATA_ADDR,
-                       sizeof(expected_w0)) != ESP_OK ||
+    if (!flash_read_via_mmap(MP_OTA_STAGE_DATA_ADDR, &expected_w0,
+                             sizeof(expected_w0)) ||
         (expected_w0 & 0xFFu) != ESP_IMAGE_HEADER_MAGIC) {
         ESP_LOGE(TAG, "ota apply aborted: staged header magic mismatch (0x%08x)",
                  (unsigned)expected_w0);

@@ -1,5 +1,6 @@
 /* mp_audio.c — Paperang E2 ES8311 + I2S + Speaker PA 音频驱动与播放器。 */
 #include "mp_audio.h"
+#include "mp_tts.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -10,6 +11,7 @@
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"
 #include "esp_err.h"
+#include "esp_timer.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -43,6 +45,7 @@ typedef enum {
     AUD_CMD_WAV,
     AUD_CMD_MELODY,
     AUD_CMD_CUE,
+    AUD_CMD_TTS,
 } aud_cmd_t;
 
 static i2c_master_bus_handle_t s_i2c_bus;
@@ -63,6 +66,8 @@ static aud_cmd_t s_req_cmd;
 static char s_req_path[128];
 static uint8_t s_req_track;
 static bool s_req_loop;
+static mp_audio_tts_pull_t s_req_pull;
+static void *s_req_ctx;
 
 #ifdef CONFIG_PM_ENABLE
 static esp_pm_lock_handle_t s_pm_lock;
@@ -192,21 +197,39 @@ static bool audio_start_output(uint32_t rate)
     if (!s_hw_ok || !s_tx_chan) return false;
     pm_acquire();
     if (!i2s_set_rate(rate)) {
+        mp_diag("aud start setrate fail rate=%u", (unsigned)rate);
         pm_release();
         return false;
     }
     if (!s_tx_enabled) {
-        if (i2s_channel_enable(s_tx_chan) != ESP_OK) {
+        esp_err_t e = i2s_channel_enable(s_tx_chan);
+        if (e != ESP_OK) {
+            /* 极端情况下通道状态与 s_tx_enabled 不一致：先 disable 再 enable 一次 */
+            (void)i2s_channel_disable(s_tx_chan);
+            e = i2s_channel_enable(s_tx_chan);
+        }
+        if (e != ESP_OK) {
+            mp_diag("aud start enable fail=%d", (int)e);
             pm_release();
             return false;
         }
         s_tx_enabled = true;
     }
+    /* 每次起播都把 ES8311 整份寄存器重写一遍：停播时写的软静音/音量 0 不能只靠
+     * 两条 unmute 恢复（曾出现停止后再次朗读彻底无声）。 */
+    esp_err_t se = es8311_setup();
+    if (se != ESP_OK) {
+        mp_diag("aud start es8311 fail=%d", (int)se);
+    }
     (void)es_write(0x31, 0x00);
     (void)es_write(0x32, vol_to_reg(s_volume));
     vTaskDelay(pdMS_TO_TICKS(15));
+    (void)gpio_set_direction(MP_AUDIO_PA_GPIO, GPIO_MODE_OUTPUT);
     pa_enable(true);
     vTaskDelay(pdMS_TO_TICKS(15));
+    mp_diag("aud start rate=%u en=%d se=%d vol=%u pa=%d",
+            (unsigned)rate, s_tx_enabled ? 1 : 0, (int)se, (unsigned)s_volume,
+            (int)gpio_get_level(MP_AUDIO_PA_GPIO));
     return true;
 }
 
@@ -474,6 +497,39 @@ static bool play_wav_file(const char *path, bool loop)
     return true;
 }
 
+/* TTS 朗读通道：16 kHz 单声道 int16 → 复制为立体声写 I2S。退出条件：回调返回 <=0 或 s_abort。 */
+static void play_tts_stream(mp_audio_tts_pull_t pull, void *ctx)
+{
+    if (!pull) return;
+    if (!audio_start_output(16000)) return;
+    uint32_t first_n = 0xFFFFFFFFu;
+    uint32_t chunks = 0;
+    int64_t t_first = esp_timer_get_time();
+    while (!s_abort) {
+        int n = pull(s_wav_in_buf, 512, ctx);
+        if (chunks == 0u) first_n = (n > 0) ? (uint32_t)n : 0u;
+        if (n <= 0) break;
+        chunks++;
+        size_t m = (size_t)n;
+        for (size_t i = 0; i < m; i++) {
+            s_aud_out_buf[i * 2]     = s_wav_in_buf[i];
+            s_aud_out_buf[i * 2 + 1] = s_wav_in_buf[i];
+        }
+        size_t written = 0;
+        (void)i2s_channel_write(s_tx_chan, s_aud_out_buf, m * 4u, &written, pdMS_TO_TICKS(200));
+    }
+    /* 等 DMA 队列里最后约 192 ms 的音频播完再关功放，避免末字被切掉。 */
+    if (!s_abort) {
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    audio_stop_output();
+    mp_diag("aud end abort=%d chunks=%u first=%d ms=%u ctx=%u",
+            s_abort ? 1 : 0, (unsigned)chunks,
+            (int)(first_n == 0xFFFFFFFFu ? -1 : (int)first_n),
+            (unsigned)((esp_timer_get_time() - t_first) / 1000),
+            (unsigned)(uintptr_t)ctx);
+}
+
 static void mp_audio_task(void *arg)
 {
     (void)arg;
@@ -484,6 +540,8 @@ static void mp_audio_task(void *arg)
         char path[128] = {0};
         uint8_t track = 0;
         bool loop = false;
+        mp_audio_tts_pull_t pull = NULL;
+        void *pull_ctx = NULL;
 
         xSemaphoreTake(s_lock, portMAX_DELAY);
         cmd = s_req_cmd;
@@ -491,6 +549,8 @@ static void mp_audio_task(void *arg)
         snprintf(path, sizeof(path), "%s", s_req_path);
         track = s_req_track;
         loop = s_req_loop;
+        pull = s_req_pull;
+        pull_ctx = s_req_ctx;
         s_abort = false;
         xSemaphoreGive(s_lock);
 
@@ -500,12 +560,15 @@ static void mp_audio_task(void *arg)
         }
 
         s_playing = true;
+        mp_diag("aud cmd=%d pull=%d", (int)cmd, pull != NULL ? 1 : 0);
         if (cmd == AUD_CMD_WAV) {
             if (!play_wav_file(path, loop) && !s_abort) {
                 play_word_cue();
             }
         } else if (cmd == AUD_CMD_MELODY) {
             play_builtin_melody(track, loop);
+        } else if (cmd == AUD_CMD_TTS) {
+            play_tts_stream(pull, pull_ctx);
         } else if (cmd == AUD_CMD_CUE) {
             if (path[0] == '\0' || !play_wav_file(path, false)) {
                 play_word_cue();
@@ -521,7 +584,10 @@ bool mp_audio_init(void)
     s_inited = true;
 
     s_lock = xSemaphoreCreateMutex();
-    if (!s_lock) return false;
+    if (!s_lock) {
+        s_inited = false;
+        return false;
+    }
 
     /* 1) 音频电源 GPIO37 (低电平通电) + 扬声器功放 GPIO46 (高电平开功放) */
     gpio_config_t pwr_cfg = {
@@ -550,7 +616,7 @@ bool mp_audio_init(void)
         err = i2c_new_master_bus(&bus_cfg, &s_i2c_bus);
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "i2c bus init failed: %d", (int)err);
-            return false;
+            goto fail;
         }
         s_i2c_owned = true;
     }
@@ -563,16 +629,21 @@ bool mp_audio_init(void)
     err = i2c_master_bus_add_device(s_i2c_bus, &dev_cfg, &s_es_dev);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "es8311 add dev failed: %d", (int)err);
-        return false;
+        s_es_dev = NULL;
+        goto fail;
     }
 
     /* 3) I2S0 (MCLK=21, BCLK=17, WS=33, DOUT=38) */
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
     chan_cfg.auto_clear = true;
+    /* 6 x 256 帧 DMA（16 kHz 立体声约 96 ms 缓冲）+ mp_tts 环 128 ms，够 TTS 不断流且省 6 KB 堆 */
+    chan_cfg.dma_desc_num = 6;
+    chan_cfg.dma_frame_num = 256;
     err = i2s_new_channel(&chan_cfg, &s_tx_chan, NULL);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "i2s_new_channel failed: %d", (int)err);
-        return false;
+        s_tx_chan = NULL;
+        goto fail;
     }
     i2s_std_config_t std_cfg = {
         .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(22050),
@@ -590,7 +661,7 @@ bool mp_audio_init(void)
     err = i2s_channel_init_std_mode(s_tx_chan, &std_cfg);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "i2s_channel_init_std_mode failed: %d", (int)err);
-        return false;
+        goto fail;
     }
     s_cur_rate = 22050;
 
@@ -598,19 +669,36 @@ bool mp_audio_init(void)
     err = es8311_setup();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "es8311 not responding on 0x18");
-        return false;
+        goto fail;
     }
     (void)es_write(0x32, 0x00);
     (void)es_write(0x31, 0x60);
 
-    if (xTaskCreate(mp_audio_task, "mp_audio", 6144, NULL, 4, &s_task) != pdPASS) {
+    if (xTaskCreate(mp_audio_task, "mp_audio", 5120, NULL, 6, &s_task) != pdPASS) {
         ESP_LOGW(TAG, "create mp_audio task failed");
-        return false;
+        s_task = NULL;
+        goto fail;
     }
 
     s_hw_ok = true;
     ESP_LOGI(TAG, "ES8311 + I2S + PWR(GPIO37=0) + PA(GPIO46=1) ready");
     return true;
+
+fail:
+    /* 初始化可能因为内存暂时紧张（蓝牙/引擎工作区占用）失败。不能把失败锁死成
+     * “音频不可用”：清掉半成品，下次朗读再重试一次。 */
+    if (s_tx_chan) {
+        (void)i2s_del_channel(s_tx_chan);
+        s_tx_chan = NULL;
+    }
+    if (s_es_dev && s_i2c_bus) {
+        (void)i2c_master_bus_rm_device(s_es_dev);
+        s_es_dev = NULL;
+    }
+    s_tx_enabled = false;
+    s_hw_ok = false;
+    s_inited = false;
+    return false;
 }
 
 static void dispatch_cmd(aud_cmd_t cmd, const char *path, uint8_t track, bool loop)
@@ -635,6 +723,20 @@ bool mp_audio_play_wav(const char *path, bool loop)
     if (!path || !path[0]) return false;
     dispatch_cmd(AUD_CMD_WAV, path, 0, loop);
     return s_hw_ok;
+}
+
+bool mp_audio_play_tts(mp_audio_tts_pull_t pull, void *ctx)
+{
+    if (!pull || !mp_audio_init() || !s_task) return false;
+    s_abort = true;
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    s_req_cmd = AUD_CMD_TTS;
+    s_req_pull = pull;
+    s_req_ctx = ctx;
+    s_req_path[0] = '\0';
+    xSemaphoreGive(s_lock);
+    xTaskNotifyGive(s_task);
+    return true;
 }
 
 bool mp_audio_play_melody(uint8_t track_idx, bool loop)

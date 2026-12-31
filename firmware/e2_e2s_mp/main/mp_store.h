@@ -65,10 +65,11 @@ typedef struct {
     uint8_t lock_display;
     uint8_t backlight_level;   /* 背光亮度 0..3（0=关） */
     uint8_t read_dir;          /* 阅读方向 0=横屏 1=竖屏 */
-    uint8_t read_font_px;      /* 小说阅读字号：10 / 12 / 14 */
+    uint8_t read_font_px;      /* 小说阅读字号：10 / 12 / 14 / 16(原装) */
     uint8_t clock_style;       /* 锁屏时间样式：0..4 */
     uint8_t active_wp_slot;    /* 当前启用壁纸槽：0..2 */
     uint8_t vocab_mode;        /* 背词模式：0=看英想中, 1=看中想英 */
+    uint8_t tts_speed;         /* 朗读语速：0..5（0 原声最慢，5 最快；默认 4） */
 } mp_settings_t;
 
 typedef struct {
