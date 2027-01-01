@@ -75,6 +75,13 @@ typedef struct {
     /* 猜数字 */
     uint8_t gnum, guess, tries;
 
+    /* 围棋（9x9） */
+    uint8_t go_b[81];
+    uint8_t go_prev[81];
+    uint8_t go_turn, go_cx, go_cy;
+    uint8_t go_done, go_passes, go_prev_ok;
+    uint8_t go_cap_b, go_cap_w, go_sb, go_sw;
+
     /* 文本卡片 */
     uint8_t item;
     uint32_t seed;
@@ -599,6 +606,8 @@ static const char *const k_today[] = {
 /* ================================================================== *
  * 进入与按键
  * ================================================================== */
+static void go_reset(void);
+
 void mp_extra_exit(void)
 {
     mp_chess_link_stop();
@@ -656,6 +665,9 @@ void mp_extra_enter(uint8_t app_id)
         ex.item = 0;
         mp_net_request_sync(false);
         break;
+    case MP_EX_GO:
+        go_reset();
+        break;
     case MP_EX_COIN:
         ex.sub = 0;
         break;
@@ -674,6 +686,165 @@ static void ex_sel_step(int delta, int count)
     if (count <= 0) return;
     ex.item = (uint8_t)(((int)ex.item + delta + count * 4) % count);
     ex.sub = 0;
+}
+
+/* ================================================================== *
+ * 围棋（9x9 本地双人：提子 / 禁自杀 / 简单劫 / 虚手 / 数子）
+ * ================================================================== */
+#define GO_N 9
+#define GO_CELLS (GO_N * GO_N)
+
+static void go_reset(void)
+{
+    memset(ex.go_b, 0, sizeof(ex.go_b));
+    memset(ex.go_prev, 0, sizeof(ex.go_prev));
+    ex.go_turn = 1;          /* 1=黑 2=白，黑先 */
+    ex.go_cx = 4;
+    ex.go_cy = 4;
+    ex.go_done = 0;
+    ex.go_passes = 0;
+    ex.go_prev_ok = 0;
+    ex.go_cap_b = 0;
+    ex.go_cap_w = 0;
+    ex.go_sb = 0;
+    ex.go_sw = 0;
+}
+
+static int go_group_liberties(const uint8_t *b, int start, uint8_t *seen,
+                              uint8_t *cells, int *n_out)
+{
+    uint8_t color = b[start];
+    int head = 0, tail = 0;
+    cells[tail++] = (uint8_t)start;
+    seen[start] = 1;
+    int libs = 0;
+    static const int dx[4] = {1, -1, 0, 0};
+    static const int dy[4] = {0, 0, 1, -1};
+    while (head < tail) {
+        int idx = cells[head++];
+        int x = idx % GO_N, y = idx / GO_N;
+        for (int k = 0; k < 4; k++) {
+            int nx = x + dx[k], ny = y + dy[k];
+            if (nx < 0 || nx >= GO_N || ny < 0 || ny >= GO_N) continue;
+            int ni = ny * GO_N + nx;
+            if (!b[ni]) {
+                libs++;
+            } else if (b[ni] == color && !seen[ni]) {
+                seen[ni] = 1;
+                cells[tail++] = (uint8_t)ni;
+            }
+        }
+    }
+    if (n_out) *n_out = tail;
+    return libs;
+}
+
+static int go_place(int x, int y)
+{
+    if (ex.go_done) return 0;
+    int idx = y * GO_N + x;
+    if (ex.go_b[idx]) return 0;
+    uint8_t tmp[GO_CELLS];
+    memcpy(tmp, ex.go_b, GO_CELLS);
+    tmp[idx] = ex.go_turn;
+    int enemy = (ex.go_turn == 1) ? 2 : 1;
+    uint8_t seen[GO_CELLS];
+    uint8_t cells[GO_CELLS];
+    int n = 0;
+    int captured = 0;
+    static const int dx[4] = {1, -1, 0, 0};
+    static const int dy[4] = {0, 0, 1, -1};
+    for (int k = 0; k < 4; k++) {
+        int nx = x + dx[k], ny = y + dy[k];
+        if (nx < 0 || nx >= GO_N || ny < 0 || ny >= GO_N) continue;
+        int ni = ny * GO_N + nx;
+        if (tmp[ni] != enemy) continue;
+        memset(seen, 0, sizeof(seen));
+        int libs = go_group_liberties(tmp, ni, seen, cells, &n);
+        if (libs == 0) {
+            for (int i = 0; i < n; i++) {
+                tmp[cells[i]] = 0;
+                captured++;
+            }
+        }
+    }
+    memset(seen, 0, sizeof(seen));
+    if (go_group_liberties(tmp, idx, seen, cells, &n) == 0) {
+        return 0;                /* 禁自杀 */
+    }
+    if (ex.go_prev_ok && memcmp(tmp, ex.go_prev, GO_CELLS) == 0) {
+        return 0;                /* 简单劫 */
+    }
+    memcpy(ex.go_prev, ex.go_b, GO_CELLS);
+    ex.go_prev_ok = 1;
+    memcpy(ex.go_b, tmp, GO_CELLS);
+    if (captured > 0) {
+        if (ex.go_turn == 1) {
+            ex.go_cap_b = (uint8_t)(ex.go_cap_b + captured);
+        } else {
+            ex.go_cap_w = (uint8_t)(ex.go_cap_w + captured);
+        }
+    }
+    ex.go_passes = 0;
+    ex.go_turn = (uint8_t)enemy;
+    return 1;
+}
+
+static void go_score(void)
+{
+    int sb = 0, sw = 0;
+    uint8_t seen[GO_CELLS];
+    memset(seen, 0, sizeof(seen));
+    for (int i = 0; i < GO_CELLS; i++) {
+        if (ex.go_b[i] == 1) sb++;
+        else if (ex.go_b[i] == 2) sw++;
+    }
+    for (int i = 0; i < GO_CELLS; i++) {
+        if (ex.go_b[i] || seen[i]) continue;
+        uint8_t cells[GO_CELLS];
+        int head = 0, tail = 0;
+        cells[tail++] = (uint8_t)i;
+        seen[i] = 1;
+        int tb = 0, tw = 0;
+        static const int dx[4] = {1, -1, 0, 0};
+        static const int dy[4] = {0, 0, 1, -1};
+        while (head < tail) {
+            int idx = cells[head++];
+            int x = idx % GO_N, y = idx / GO_N;
+            for (int k = 0; k < 4; k++) {
+                int nx = x + dx[k], ny = y + dy[k];
+                if (nx < 0 || nx >= GO_N || ny < 0 || ny >= GO_N) continue;
+                int ni = ny * GO_N + nx;
+                if (ex.go_b[ni] == 0) {
+                    if (!seen[ni]) {
+                        seen[ni] = 1;
+                        cells[tail++] = (uint8_t)ni;
+                    }
+                } else if (ex.go_b[ni] == 1) {
+                    tb = 1;
+                } else {
+                    tw = 1;
+                }
+            }
+        }
+        if (tb && !tw) sb += tail;
+        else if (tw && !tb) sw += tail;
+    }
+    ex.go_sb = (uint8_t)sb;
+    ex.go_sw = (uint8_t)sw;
+}
+
+static void go_pass(void)
+{
+    if (ex.go_done) return;
+    ex.go_passes++;
+    ex.go_prev_ok = 0;
+    if (ex.go_passes >= 2u) {
+        ex.go_done = 1;
+        go_score();
+    } else {
+        ex.go_turn = (ex.go_turn == 1u) ? 2u : 1u;
+    }
 }
 
 void mp_extra_key(uint8_t key, bool is_long)
@@ -885,6 +1056,32 @@ void mp_extra_key(uint8_t key, bool is_long)
                     }
                 }
             }
+        }
+        break;
+    case MP_EX_GO:
+        /* 键位：◀▶左右 ○上 ×下 ▭落子，长按○停一手，长按▭重开。 */
+        if (key == KEY_FUNC && is_long) {
+            go_reset();
+            break;
+        }
+        if (ex.go_done) {
+            if (key == KEY_FUNC) go_reset();
+            break;
+        }
+        if (key == KEY_OK && is_long) {
+            go_pass();
+            break;
+        }
+        if (key == KEY_PREV) {
+            ex.go_cx = (uint8_t)((ex.go_cx + GO_N - 1) % GO_N);
+        } else if (key == KEY_NEXT) {
+            ex.go_cx = (uint8_t)((ex.go_cx + 1) % GO_N);
+        } else if (key == KEY_OK) {
+            ex.go_cy = (uint8_t)((ex.go_cy + GO_N - 1) % GO_N);
+        } else if (key == KEY_MENU) {
+            ex.go_cy = (uint8_t)((ex.go_cy + 1) % GO_N);
+        } else if (key == KEY_FUNC) {
+            (void)go_place(ex.go_cx, ex.go_cy);
         }
         break;
     case MP_EX_COIN:
@@ -1455,6 +1652,58 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     }
 }
 
+static void render_go(uint8_t *fb, const mp_ui_state_t *st)
+{
+    (void)st;
+    const int x0 = 8, y0 = 7, cs = 12;
+    for (int i = 0; i < GO_N; i++) {
+        gfx_hline(fb, x0, x0 + (GO_N - 1) * cs, y0 + i * cs, 1);
+        gfx_vline(fb, x0 + i * cs, y0, y0 + (GO_N - 1) * cs, 1);
+    }
+    static const uint8_t stars[5][2] = {{2, 2}, {6, 2}, {4, 4}, {2, 6}, {6, 6}};
+    for (int i = 0; i < 5; i++) {
+        gfx_rect(fb, x0 + stars[i][0] * cs - 1, y0 + stars[i][1] * cs - 1, 3, 3, 1);
+    }
+    for (int y = 0; y < GO_N; y++) {
+        for (int x = 0; x < GO_N; x++) {
+            uint8_t v = ex.go_b[y * GO_N + x];
+            if (!v) continue;
+            int px = x0 + x * cs - 5, py = y0 + y * cs - 5;
+            if (v == 1) {
+                gfx_rect(fb, px, py, 10, 10, 1);
+            } else {
+                gfx_rect(fb, px, py, 10, 10, 0);
+                gfx_frame(fb, px, py, 10, 10, 1);
+            }
+        }
+    }
+    gfx_frame(fb, x0 + ex.go_cx * cs - 6, y0 + ex.go_cy * cs - 6, 12, 12, 1);
+
+    const int rx = 112;
+    if (ex.go_done) {
+        const char *res = (ex.go_sb > ex.go_sw) ? "黑胜！"
+                        : (ex.go_sw > ex.go_sb) ? "白胜！" : "和棋";
+        mp_utf8_draw_px(fb, rx, 12, res, 12, 132, 1);
+        char sc[32];
+        snprintf(sc, sizeof(sc), "黑%u 白%u", (unsigned)ex.go_sb, (unsigned)ex.go_sw);
+        mp_utf8_draw_px(fb, rx, 36, sc, 12, 132, 1);
+        mp_utf8_draw_px(fb, rx, 62, "[▭]再来一局", 12, 132, 1);
+        mp_utf8_draw_px(fb, rx, 96, "长按[×]退出", 10, 132, 1);
+        return;
+    }
+    mp_utf8_draw_px(fb, rx, 4, ex.go_turn == 1u ? "黑方走" : "白方走", 12, 132, 1);
+    char cap[32];
+    snprintf(cap, sizeof(cap), "提子 黑%u 白%u", (unsigned)ex.go_cap_b,
+             (unsigned)ex.go_cap_w);
+    mp_utf8_draw_px(fb, rx, 22, cap, 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 38, "[◀▶]左右", 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 52, "[○]上 [×]下", 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 66, "[▭]落子", 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 80, "长按○停一手", 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 94, "长按▭重开", 10, 132, 1);
+    mp_utf8_draw_px(fb, rx, 108, "长按×退出", 10, 132, 1);
+}
+
 static void render_card(uint8_t *fb, const mp_ui_state_t *st, const char *title,
                         const char *text)
 {
@@ -1476,6 +1725,7 @@ static void render_extra(uint8_t *fb, const mp_ui_state_t *st)
     case MP_EX_MINES: render_mines(fb, st); break;
     case MP_EX_GOMOKU: render_gomoku(fb, st); break;
     case MP_EX_XIANGQI: render_xiangqi(fb, st); break;
+    case MP_EX_GO: render_go(fb, st); break;
     case MP_EX_ANSWER: {
         char idx[32];
         snprintf(idx, sizeof(idx), "答案之书 %u/%u",

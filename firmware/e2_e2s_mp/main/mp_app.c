@@ -3817,9 +3817,9 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
         return true;
 
     case MP_SCREEN_TOOLBOX: {
-        const int tb_total = 23;
+        const int tb_total = 24;
         static const uint8_t tb_map[] = {
-            0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+            0, 1, 2, 3, 4, 5, 8, 9, 10, 22, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
         };
         if (key == MP_KEY_LEFT) {
             mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + tb_total - 1) % tb_total);

@@ -79,6 +79,16 @@
   code { font-family: var(--mono); font-size: 12px; background: var(--card2); padding: 1px 5px; border-radius: 4px; }
   .filebox { background: var(--card2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; }
   .hidden { display: none !important; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.68); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100; }
+  .modal-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; width: 100%; max-width: 640px; max-height: 86vh; overflow: auto; padding: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .modal-card h3 { margin: 0 0 4px; font-size: 17px; }
+  .modal-card .doc-sub { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .doc-sec { margin-top: 12px; font-size: 12.5px; line-height: 1.75; }
+  .doc-sec h4 { margin: 0 0 4px; font-size: 13px; }
+  .doc-sec ul { margin: 0; padding-left: 18px; }
+  .doc-good h4 { color: var(--ok); }
+  .doc-bad h4 { color: var(--warn); }
+  .doc-note { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.65; }
 </style>
 </head>
 <body>
@@ -150,7 +160,7 @@
       <select id="fwPreset">
         <option value="">— 直接选择内置固件版本 —</option>
         <optgroup label="本仓库稳定版（推荐）">
-          <option value="fw/miaopaper_e2_e2s_1.6.16.bin">1.6.16-custom（推荐 · WiFi 自动扫描/手动填写 · 象棋新键位/大棋盘汉字棋子）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.17.bin">1.6.17-custom（推荐 · 围棋9x9 · 计算器新键位 · 象棋WiFi直连 · 固件说明页）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
         </optgroup>
@@ -163,6 +173,9 @@
       <div class="hint" style="margin-top:4px">社区固件为他人制作，功能界面不同；随时可在本列表选回本仓库稳定版。也可以手动选择本地固件文件：</div>
       <input type="file" id="fwFile" accept=".bin">
       <div id="fwInfo" class="filebox hint">尚未选择固件。请选择内置版本，或选择本地 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。</div>
+      <div class="row" style="margin-top:6px">
+        <button id="btnFwDoc" class="small ghost" disabled>查看固件说明（功能 / 优点 / 缺点）</button>
+      </div>
       <div class="hint" id="modeHint">连接后自动识别固件类型：自定义固件走 0x50..0x54 原地自更新；原厂固件走 A5 刷入。</div>
       <div class="progress"><div id="bar"></div></div>
       <div id="stageText">等待开始</div>
@@ -323,6 +336,7 @@ function updateUI() {
   $('btnCancel').disabled = !flashing;
   $('fwPreset').disabled = flashing;
   $('fwFile').disabled = flashing;
+  $('btnFwDoc').disabled = !firmware;
 
   $('modeHint').textContent = mode === 'reader'
     ? '已识别自定义固件：将使用 0x50..0x54 原地自更新，只覆写当前第三方槽。'
@@ -1508,6 +1522,136 @@ $('wifiScanList').addEventListener('change', (e) => {
   }
 });
 
+const FW_DOCS = {
+  'miaopaper_e2_e2s_1.6.17.bin': {
+    title: '1.6.17-custom（本仓库最新稳定版）',
+    subtitle: '作者：本仓库维护（B站 UID 3546735544634024） · 适用于 E2 / E2S（8 MB Flash）',
+    features: [
+      '中国象棋：9×10 大棋盘 + 汉字棋子（红方黑底白字 / 黑方白底黑字），键位 ◀▶左右、○上、×下、▭落子、长按▭重开。',
+      '联机象棋：两台喵喵机 WiFi 直连（主机热点 MPP-E2-CHESS / 加入），无需手机、路由器或后端。',
+      '围棋：9×9 本地双人，含提子、禁自杀、简单劫、长按○停一手、双停数子判胜负。',
+      '五子棋 15×15 人机、计算器新键位（◀▶左右、○上、×下、▭确认、长按▭清除）。',
+      '今日天气 + WiFi 自动对时：网页保存 WiFi（支持自动扫描选择或手动填写），开机/解锁后自动联网。',
+      '移除推箱子与猜数字；包含 1.6.6 字库崩溃修复、1.6.12 启动内存修复、1.6.14 BLE 路由修复。',
+    ],
+    pros: [
+      '功能最全、修复最完整，推荐直接刷入。',
+      'WiFi 直连象棋无需手机；天气/时间脱离手机自动更新。',
+      '支持网页端 0x50..0x54 原地自更新与 0x79..0x7E 扩展指令。',
+    ],
+    cons: [
+      '固件体积接近 2 MB 分区上限（剩余约 20 KB），无法再大幅加功能。',
+      '语音 TTS 模型需从 SD 卡回灌，朗读前需等待加载。',
+      '仅适用于 8 MB Flash 的 E2/E2S；仅支持 2.4 GHz WiFi。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.6.8.bin': {
+    title: '1.6.8-custom（旧版稳定版）',
+    subtitle: '作者：本仓库维护 · 适用于 E2 / E2S',
+    features: [
+      '中国象棋（本地双人 / 手机网页桥接联机）、15×15 五子棋。',
+      '今日天气（手机网页推送）、网页客户端自动对时。',
+      '移除推箱子 / 猜数字；包含 1.6.6 字库崩溃修复。',
+    ],
+    pros: ['体积比 1.6.17 小，运行稳定。', '象棋/五子棋/天气基础功能齐全。'],
+    cons: [
+      '联机象棋需要手机网页桥接，不支持两台设备 WiFi 直连。',
+      '不支持设备自身 WiFi 自动对时/天气（无 0x7D/0x7E）。',
+      '没有围棋，也没有 1.6.12 之后的启动内存加固。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.6.6.bin': {
+    title: '1.6.6-custom（基础稳定版）',
+    subtitle: '作者：本仓库维护 · 适用于 E2 / E2S',
+    features: [
+      '修复压缩字库启动首帧崩溃回退原厂（字库表移 DRAM + 轻量 inflate）。',
+      '保留阅读、音乐、单词、壁纸、工具箱等基础定制功能。',
+    ],
+    pros: ['最稳定、体积最小（约 1.89 MB），适合只想要基础功能或排障回退。'],
+    cons: [
+      '没有象棋、围棋、五子棋、今日天气、WiFi 自动对时。',
+      '不支持 0x7C/0x7D/0x7E 等新扩展指令。',
+    ],
+  },
+  'miaopaper_v95_1.6.0_94BXY.bin': {
+    title: '94BXY v1.6.0 · 固件 v95（社区 @不了解地）',
+    subtitle: '作者：B站 @不了解地 / 94BXY 发布 · 非本仓库维护',
+    features: [
+      'E2 工具箱增强：工具/计时/游戏/休闲/诗书五大应用组，含深睡唤醒闹钟与 5 款墨水屏游戏。',
+      '10 槽壁纸与定时刷屏时钟、批量传书预检、音乐断点续播与约 100 KB/s 高速传输。',
+    ],
+    pros: ['社区功能丰富，配套 E2 工具箱 App（v26）体验完整。', '有大量壁纸/时钟/游戏扩展。'],
+    cons: [
+      '非本仓库维护，与本网页的 0x7C/0x7D/0x7E 等新指令不兼容。',
+      '没有 WiFi 直连象棋、围棋、设备 WiFi 自动对时/天气。',
+      '刷入后如需使用本仓库新功能，需要重新刷回本仓库固件。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.5.4_94BXY.bin': {
+    title: '94BXY v1.5.4-custom（社区上游版）',
+    subtitle: '作者：94BXY / 社区贡献者 · 非本仓库维护',
+    features: [
+      '四卡片主桌面：单词、小说、音乐、设置。',
+      '离线小说阅读（TXT/EPUB 上传）、离线音乐播放、离线背单词、3 槽壁纸与 5 款表盘。',
+    ],
+    pros: ['阅读/音乐/背单词体验成熟，界面简洁稳定。'],
+    cons: [
+      '没有象棋/围棋/五子棋/今日天气/扩展工具箱。',
+      '与本网页新扩展指令不兼容，刷后需重新刷回本仓库固件才能用新功能。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.3.3_ZXG.bin': {
+    title: 'ZhengXieGang v1.3.3（原版电子书固件）',
+    subtitle: '作者：ZhengXieGang · 非本仓库维护',
+    features: ['原版电子书/工具箱固件，支持原厂 A5 与 0x50..0x54 刷入。', '体积最小（约 0.94 MB），运行轻量。'],
+    pros: ['轻量、稳定，适合纯阅读/背单词。'],
+    cons: [
+      '功能较基础，没有游戏、天气、WiFi 自动对时等扩展。',
+      '与本网页新扩展指令不兼容，需要配套原版 App 使用部分功能。',
+    ],
+  },
+};
+
+function openFwDoc() {
+  if (!firmware) return;
+  const key = (firmware.name || '').split('/').pop();
+  const d = firmware.doc || FW_DOCS[key] || {
+    title: firmware.name || '自定义固件',
+    subtitle: `版本 ${(firmware.desc && firmware.desc.version) || '未知'} · 工程 ${(firmware.desc && firmware.desc.project) || '未知'}`,
+    features: ['手动选择的本地固件，请确认来源可靠。'],
+    pros: ['由你自行选择，可能包含自定义修改。'],
+    cons: ['未收录说明，兼容性与功能需自行确认。'],
+  };
+  $('fwDocTitle').textContent = d.title || key;
+  $('fwDocSub').textContent = d.subtitle || '';
+  const body = $('fwDocBody');
+  body.innerHTML = '';
+  const sec = (cls, title, items) => {
+    if (!items || !items.length) return;
+    const div = document.createElement('div');
+    div.className = 'doc-sec ' + (cls || '');
+    const h = document.createElement('h4');
+    h.textContent = title;
+    div.appendChild(h);
+    const ul = document.createElement('ul');
+    for (const it of items) {
+      const li = document.createElement('li');
+      li.textContent = it;
+      ul.appendChild(li);
+    }
+    div.appendChild(ul);
+    body.appendChild(div);
+  };
+  sec('', '功能说明', d.features);
+  sec('doc-good', '优点', d.pros);
+  sec('doc-bad', '缺点 / 注意事项', d.cons);
+  const note = document.createElement('div');
+  note.className = 'doc-note';
+  note.textContent = '刷机前请确认设备电量 ≥ 20%（或接充电器）、不要断电；社区/他人固件由原作者维护，刷机后可在刷机页重新选择本仓库稳定版。';
+  body.appendChild(note);
+  $('fwDocModal').classList.remove('hidden');
+}
+
 async function setFirmwareFromBuffer(name, arrayBuffer, note) {
   firmware = null;
   renderFwInfo();
@@ -1517,7 +1661,7 @@ async function setFirmwareFromBuffer(name, arrayBuffer, note) {
     if (buf[0] !== 0xe9) throw new Error('不是 ESP32 app 镜像（首字节不是 0xE9）');
     const desc = parseEspImage(buf) || {};
     const sha = await sha256Bytes(buf);
-    firmware = { name, bytes: buf, sha, desc };
+    firmware = { name, bytes: buf, sha, desc, doc: FW_DOCS[name] || null };
     renderFwInfo();
     log(`已加载固件：${name} ${buf.length} B，版本 ${desc.version || '?'}，工程 ${desc.project || '?'}${note ? '（' + note + '）' : ''}`, 'ok');
   } catch (err) {
@@ -1549,6 +1693,7 @@ $('fwPreset').addEventListener('change', async (e) => {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const ab = await resp.arrayBuffer();
     await setFirmwareFromBuffer(url.split('/').pop(), ab, '内置稳定固件');
+    if (firmware) openFwDoc();
   } catch (err) {
     log('下载内置固件失败：' + (err.message || err), 'err');
     firmware = null;
@@ -1595,6 +1740,11 @@ $('btnCancel').addEventListener('click', async () => {
 });
 
 $('btnClearLog').addEventListener('click', () => { $('log').innerHTML = ''; });
+$('btnFwDoc').addEventListener('click', () => openFwDoc());
+$('btnFwDocClose').addEventListener('click', () => $('fwDocModal').classList.add('hidden'));
+$('fwDocModal').addEventListener('click', (e) => {
+  if (e.target === $('fwDocModal')) $('fwDocModal').classList.add('hidden');
+});
 
 if (!navigator.bluetooth) {
   log('当前浏览器不支持 Web Bluetooth。请使用桌面版 Chrome / Edge，并通过 localhost 或 HTTPS 打开。', 'err');
@@ -1611,5 +1761,15 @@ try {
 } catch (e) {}
 updateUI();
 </script>
+<div id="fwDocModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h3 id="fwDocTitle">固件说明</h3>
+    <div id="fwDocSub" class="doc-sub"></div>
+    <div id="fwDocBody"></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
+      <button id="btnFwDocClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
 </body>
 </html>

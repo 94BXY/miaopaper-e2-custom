@@ -2028,21 +2028,21 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
 void mp_custom_render_toolbox(uint8_t *fb, const mp_ui_state_t *st)
 {
     draw_simple_status(fb, st, "工具箱", NULL, true);
-    static const char *const k_items[23] = {
+    static const char *const k_items[24] = {
         "单词", "番茄钟", "计算器",
         "倒计时", "秒表", "万年历", "设备信息", "闹钟",
-        "2048", "扫雷", "五子棋", "中国象棋",
+        "2048", "扫雷", "五子棋", "中国象棋", "围棋",
         "答案之书", "抽签", "掷硬币", "掷骰子", "猜谜语", "脑筋急转弯",
         "名人名言", "每日一句", "唐诗宋词", "历史上的今天", "今日天气",
     };
-    static const char *const k_subs[23] = {
+    static const char *const k_subs[24] = {
         "背单词 / 词书", "专注计时", "五键计算器",
         "专注倒计时", "毫秒秒表", "公历月历", "固件与存储", "深睡唤醒",
-        "数字合并", "9x9 扫雷", "15x15 人机", "9x10 双人/联机",
+        "数字合并", "9x9 扫雷", "15x15 人机", "9x10 双人/联机", "9x9 双人",
         "随机启示", "求签", "正反随机", "1-6 点", "谜语问答", "趣味问答",
         "名家箴言", "每日一言", "诗词赏析", "今日回眸", "手机推送",
     };
-    const int total = 23;
+    const int total = 24;
     int sel = mp_custom.toolbox_sel % total;
     int scroll = sel - 1;
     if (scroll < 0) scroll = 0;
@@ -2291,17 +2291,21 @@ static void calc_press(char k)
 
 void mp_custom_calc_key(uint8_t key, bool is_long)
 {
-    (void)is_long;
+    /* 键位：◀▶左右 ○上 ×下 ▭确认，长按▭清除。 */
     if (key == KEY_PREV) {
         mp_custom.calc_col = (uint8_t)((mp_custom.calc_col + 3u) % 4u);
     } else if (key == KEY_NEXT) {
         mp_custom.calc_col = (uint8_t)((mp_custom.calc_col + 1u) % 4u);
-    } else if (key == KEY_FUNC) {
-        mp_custom.calc_row = (uint8_t)((mp_custom.calc_row + 1u) % 4u);
     } else if (key == KEY_OK) {
-        calc_press(k_calc_keys[mp_custom.calc_row & 3u][mp_custom.calc_col & 3u]);
+        mp_custom.calc_row = (uint8_t)((mp_custom.calc_row + 3u) % 4u);
     } else if (key == KEY_MENU) {
-        calc_clear_all();
+        mp_custom.calc_row = (uint8_t)((mp_custom.calc_row + 1u) % 4u);
+    } else if (key == KEY_FUNC) {
+        if (is_long) {
+            calc_clear_all();
+        } else {
+            calc_press(k_calc_keys[mp_custom.calc_row & 3u][mp_custom.calc_col & 3u]);
+        }
     }
 }
 
@@ -2340,5 +2344,5 @@ void mp_custom_render_calculator(uint8_t *fb, const mp_ui_state_t *st)
             mp_utf8_draw_px(fb, x + (kw - w) / 2, y + 1, lbl, 14, kw, sel ? 0 : 1);
         }
     }
-    draw_bottom_hint_str(fb, "[◀▶]列 [▭]行 [○]确认 [×]清除 长按[×]退出");
+    draw_bottom_hint_str(fb, "[◀▶]左右 [○]上 [×]下 [▭]确认 长按[▭]清除");
 }

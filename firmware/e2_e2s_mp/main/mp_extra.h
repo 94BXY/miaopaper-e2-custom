@@ -31,6 +31,7 @@ typedef enum {
     MP_EX_POEM,           /* 唐诗宋词 */
     MP_EX_TODAY,          /* 历史上的今天 */
     MP_EX_WEATHER,        /* 今日天气（手机推送） */
+    MP_EX_GO,             /* 围棋（9x9 本地双人） */
     MP_EX_COUNT
 } mp_extra_app_t;
 
