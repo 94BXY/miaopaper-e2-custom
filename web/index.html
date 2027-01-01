@@ -204,6 +204,16 @@
   </section>
 </main>
 
+<div id="fwDocModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h3 id="fwDocTitle">固件说明</h3>
+    <div id="fwDocSub" class="doc-sub"></div>
+    <div id="fwDocBody"></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
+      <button id="btnFwDocClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
 <script>
 'use strict';
 
@@ -1746,6 +1756,9 @@ $('btnFwDocClose').addEventListener('click', () => $('fwDocModal').classList.add
 $('fwDocModal').addEventListener('click', (e) => {
   if (e.target === $('fwDocModal')) $('fwDocModal').classList.add('hidden');
 });
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('fwDocModal').classList.add('hidden');
+});
 
 if (!navigator.bluetooth) {
   log('当前浏览器不支持 Web Bluetooth。请使用桌面版 Chrome / Edge，并通过 localhost 或 HTTPS 打开。', 'err');
@@ -1762,15 +1775,6 @@ try {
 } catch (e) {}
 updateUI();
 </script>
-<div id="fwDocModal" class="modal hidden" role="dialog" aria-modal="true">
-  <div class="modal-card">
-    <h3 id="fwDocTitle">固件说明</h3>
-    <div id="fwDocSub" class="doc-sub"></div>
-    <div id="fwDocBody"></div>
-    <div class="row" style="margin-top:14px;justify-content:flex-end">
-      <button id="btnFwDocClose" class="ghost">关闭</button>
-    </div>
-  </div>
-</div>
+
 </body>
 </html>
