@@ -66,7 +66,6 @@ static uint32_t s_boot_ms;
 
 static EventGroupHandle_t s_ev;
 static volatile int s_disconn;
-static char s_http[NET_HTTP_BUF];
 
 static const char *net_status_text(void)
 {
@@ -132,7 +131,7 @@ static int parse_config(const char *buf, net_cfg_t *c)
             size_t klen = (size_t)(eq - p);
             const char *v = eq + 1;
             size_t vlen = len - klen - 1u;
-            static char tmp[80];
+            char tmp[80];
             size_t n = vlen < sizeof(tmp) - 1u ? vlen : sizeof(tmp) - 1u;
             memcpy(tmp, v, n);
             tmp[n] = '\0';
@@ -164,31 +163,52 @@ static int parse_config(const char *buf, net_cfg_t *c)
 
 static int cfg_load(void)
 {
-    static char buf[257];
+    char *buf = (char *)malloc(257);
+    if (!buf) return -1;
     FILE *f = fopen(NET_CFG_PATH, "rb");
-    if (!f) return -1;
-    size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
+    if (!f) {
+        free(buf);
+        return -1;
+    }
+    size_t n = fread(buf, 1, 256u, f);
     fclose(f);
     buf[n] = '\0';
-    return parse_config(buf, &s_cfg);
+    int rc = parse_config(buf, &s_cfg);
+    free(buf);
+    return rc;
 }
 
 int mp_net_save_config(const uint8_t *data, uint16_t len)
 {
     if (!data || len == 0u) return -1;
-    static char buf[257];
-    static net_cfg_t tmp;
-    size_t n = len < sizeof(buf) - 1u ? len : sizeof(buf) - 1u;
+    char *buf = (char *)malloc(257);
+    net_cfg_t *tmp = (net_cfg_t *)malloc(sizeof(net_cfg_t));
+    if (!buf || !tmp) {
+        free(buf);
+        free(tmp);
+        return -1;
+    }
+    size_t n = len < 256u ? len : 256u;
     memcpy(buf, data, n);
     buf[n] = '\0';
-    if (parse_config(buf, &tmp) != 0) return -1;
+    if (parse_config(buf, tmp) != 0) {
+        free(buf);
+        free(tmp);
+        return -1;
+    }
 
     (void)mkdir("/sdcard/mp", 0775);
     FILE *f = fopen(NET_CFG_PATH, "wb");
-    if (!f) return -1;
+    if (!f) {
+        free(buf);
+        free(tmp);
+        return -1;
+    }
     (void)fwrite(buf, 1, n, f);
     fclose(f);
-    s_cfg = tmp;
+    s_cfg = *tmp;
+    free(buf);
+    free(tmp);
     mp_net_request_sync(true);
     return 0;
 }
@@ -298,17 +318,21 @@ static int parse_weather(const char *body, int16_t *temp, int16_t *tmax,
 static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
                         int16_t *tmin, int16_t *code)
 {
+    char *s_http = (char *)malloc(NET_HTTP_BUF);
+    if (!s_http) return -1;
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     struct addrinfo *res = NULL;
     if (getaddrinfo("api.open-meteo.com", "80", &hints, &res) != 0 || !res) {
+        free(s_http);
         return -1;
     }
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         freeaddrinfo(res);
+        free(s_http);
         return -1;
     }
     int fl = fcntl(fd, F_GETFL, 0);
@@ -334,6 +358,7 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
     freeaddrinfo(res);
     if (!ok) {
         close(fd);
+        free(s_http);
         return -1;
     }
 
@@ -353,13 +378,14 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
         ssize_t w = send(fd, req + sent, rl - sent, 0);
         if (w <= 0) {
             close(fd);
+            free(s_http);
             return -1;
         }
         sent += (size_t)w;
     }
 
     size_t got = 0;
-    while (got < sizeof(s_http) - 1u) {
+    while (got < NET_HTTP_BUF - 1u) {
         fd_set rfds;
         FD_ZERO(&rfds);
         FD_SET(fd, &rfds);
@@ -368,18 +394,19 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
         tv.tv_usec = 0;
         int sr = select(fd + 1, &rfds, NULL, NULL, &tv);
         if (sr <= 0) break;
-        ssize_t n = recv(fd, s_http + got, sizeof(s_http) - 1u - got, 0);
+        ssize_t n = recv(fd, s_http + got, NET_HTTP_BUF - 1u - got, 0);
         if (n <= 0) break;
         got += (size_t)n;
     }
     close(fd);
     s_http[got] = '\0';
-    if (got == 0u) return -1;
-    const char *body = strstr(s_http, "\r\n\r\n");
-    if (!body) return -1;
-    body += 4;
-    if (strstr(s_http, " 200 ") == NULL) return -1;
-    return parse_weather(body, temp, tmax, tmin, code);
+    int wrc = -1;
+    const char *body = (got > 0u) ? strstr(s_http, "\r\n\r\n") : NULL;
+    if (body && strstr(s_http, " 200 ") != NULL) {
+        wrc = parse_weather(body + 4, temp, tmax, tmin, code);
+    }
+    free(s_http);
+    return wrc;
 }
 
 static void net_task(void *arg)
@@ -525,8 +552,12 @@ void mp_net_tick(uint32_t now_ms)
         s_boot_done = 1;
         s_boot_ms = now_ms;
     } else if (!s_boot_sync_done && (uint32_t)(now_ms - s_boot_ms) >= 3000u) {
+        /* 解锁后再做开机自动联网，避免启动阶段与 BLE/显示初始化抢堆。 */
+        if (mp_app_state.screen == MP_SCREEN_LOCK) {
+            return;
+        }
         s_boot_sync_done = 1;
-        mp_net_request_sync(false);       /* 开机后自动联网更新一次 */
+        mp_net_request_sync(false);       /* 解锁后自动联网更新一次 */
     }
     if (s_pending && !s_busy && !mp_wifi_running() && !mp_chess_link_busy()) {
         s_pending = 0;
@@ -545,7 +576,7 @@ void mp_net_poll(void)
         mp_app_net_set_time(r.local_unix);
     }
     if (r.weather_ok) {
-        static char text[192];
+        char text[192];
         snprintf(text, sizeof(text),
                  "%s · %s %d°C\n今日 %d~%d°C · %u月%u日 %02u:%02u 更新",
                  s_cfg.city[0] ? s_cfg.city : "当前位置",
