@@ -47,7 +47,7 @@
 <body>
 <header>
   <h1>联机象棋 / 联机五子棋</h1>
-  <p>手机或电脑浏览器创建房间即可对战；喵喵机可进入「工具箱 → 中国象棋 → 联机对战（红方）」，由本页通过 Web Bluetooth 桥接走子。<a href="/">← 返回设备工具</a></p>
+  <p><b>两台喵喵机联机：</b>双方各用一台喵喵机 + 手机/电脑打开本页：一方创建房间（执红）并连接自己的设备，另一方输入房间号加入（执黑）并连接自己的设备，两台设备即可远程对弈。也支持直接用浏览器棋盘走棋。<a href="/">← 返回设备工具</a></p>
 </header>
 <main>
   <section class="card">
@@ -73,15 +73,15 @@
   </section>
 
   <section class="card hidden" id="bleCard">
-    <h2>喵喵机桥接（可选：设备执红）</h2>
+    <h2>喵喵机桥接（两台设备各连一台手机即可联机）</h2>
     <div class="row">
-      <button id="btnBleConnect">连接喵喵机（设备执红）</button>
+      <button id="btnBleConnect">连接本机喵喵机</button>
       <button id="btnBleDisconnect" class="ghost" disabled>断开设备</button>
       <span id="blePill" class="pill">未连接设备</span>
     </div>
     <div class="hint" style="margin-top:8px">
-      先在喵喵机上进入「工具箱 → 中国象棋 → 联机对战」，再点上面的按钮连接设备（需桌面/安卓 Chrome，支持 Web Bluetooth）。
-      连接后红方走棋由设备发起，本页把设备走子同步到房间，并把对方的黑方走子发给设备；浏览器棋盘同时显示。
+      先创建/加入象棋房间（创建=执红，加入=执黑），再在喵喵机进入「工具箱 → 中国象棋 → 联机对战」，点上面的按钮连接设备（需桌面/安卓 Chrome，支持 Web Bluetooth）。
+      连接后本页会自动把设备设为当前房间执子方；设备走子同步到房间，对方走子自动下发到设备，两台喵喵机远程对弈。
     </div>
   </section>
 
@@ -507,23 +507,34 @@ function updateStatus() {
       ? (tr === 'red' ? '红方' : '黑方')
       : (tr === 'red' ? '先手（黑子）' : '后手（白子）');
     txt = mine ? `轮到你走棋（${label}）` : `等待对方走棋（${label}）`;
-    if (game === 'xiangqi' && role === 'red' && ble.connected) {
-      txt += ' · 红方由喵喵机走子';
+    if (game === 'xiangqi' && role && ble.connected) {
+      txt += ` · 由本机喵喵机执${role === 'red' ? '红' : '黑'}走子`;
     }
   }
   $('statusText').textContent = txt;
 
+  if (ble.connected) {
+    $('blePill').textContent = role ? `已连接 · 执${role === 'red' ? '红' : '黑'}` : '已连接设备';
+    $('blePill').className = 'pill ok';
+  }
+
   let hint = '';
   if (!roomCode) hint = '未加入房间';
   else if (game === 'xiangqi') {
-    if (role === 'red' && ble.connected) hint = '红方走子在喵喵机上操作（◀▶ 横、▭ 下、× 上、○ 选/走），本页自动同步。';
-    else hint = '点击己方棋子选中，再点击目标位置走子（已校验基本规则与将帅安全）。';
+    if (ble.connected && role) {
+      hint = `本机喵喵机执${role === 'red' ? '红' : '黑'}：设备上走子（◀▶ 横、▭ 下、× 上、○ 选/走），本页自动同步，对方走子自动下发设备。`;
+    } else if (ble.connected) {
+      hint = '已连接设备，请先创建/加入象棋房间以确定执红或执黑。';
+    } else {
+      hint = '点击己方棋子选中，再点击目标位置走子（已校验基本规则与将帅安全）；也可连接喵喵机由设备走子。';
+    }
   } else {
     hint = '点击棋盘空位落子，15×15 标准棋盘，五子连珠获胜。';
   }
   $('boardHint').textContent = hint;
 
-  const canClick = !!roomCode && !winner && role === turnRole();
+  const deviceControls = game === 'xiangqi' && ble.connected && !!role;
+  const canClick = !!roomCode && !winner && role === turnRole() && !deviceControls;
   canvas.style.cursor = canClick ? 'pointer' : 'default';
 }
 
@@ -550,10 +561,10 @@ async function pollNow() {
       seq = st.seq;
       moves = st.moves || [];
       if (game === 'xiangqi') {
-        if (role !== 'red' || !ble.connected) xqSel = null;
+        if (!ble.connected) xqSel = null;
       }
       render();
-      if (ble.connected && role === 'red' && game === 'xiangqi') {
+      if (ble.connected && role && game === 'xiangqi') {
         await forwardToDevice();
       }
     } else {
@@ -566,22 +577,42 @@ async function pollNow() {
   }
 }
 
+async function sendToDevice(bytes) {
+  if (!ble.connected || !ble.chr) return false;
+  try {
+    if ((ble.chr.properties || {}).writeWithoutResponse) {
+      await ble.chr.writeValueWithoutResponse(new Uint8Array(bytes));
+    } else {
+      await ble.chr.writeValueWithResponse(new Uint8Array(bytes));
+    }
+    return true;
+  } catch (e) {
+    log('发送给设备失败：' + (e.message || e), 'err');
+    return false;
+  }
+}
+
+async function setDeviceSide(sideRole) {
+  if (!ble.connected || !ble.chr || !sideRole) return;
+  const side = sideRole === 'red' ? 1 : 2;
+  const ok = await sendToDevice([0x79, side]);
+  if (ok) {
+    forwarded = moves.length;
+    log(`已设置本机喵喵机执${sideRole === 'red' ? '红' : '黑'}方（设备棋盘已重置）`);
+  }
+  updateStatus();
+}
+
 async function forwardToDevice() {
-  if (!ble.connected || !ble.chr) return;
+  if (!ble.connected || !ble.chr || !role || game !== 'xiangqi') return;
+  const mySide = role === 'red' ? 1 : 2;
   for (let i = forwarded; i < moves.length; i++) {
-    if (i % 2 === 1) {
-      const m = moves[i];
-      try {
-        const pkt = new Uint8Array([0x7a, m.from, m.to]);
-        if ((ble.chr.properties || {}).writeWithoutResponse) {
-          await ble.chr.writeValueWithoutResponse(pkt);
-        } else {
-          await ble.chr.writeValueWithResponse(pkt);
-        }
-        log(`已把黑方走子发给设备：${m.from} → ${m.to}`);
-      } catch (e) {
-        log('发送给设备失败：' + (e.message || e), 'err');
-      }
+    const moverSide = (i % 2 === 0) ? 1 : 2;
+    if (moverSide === mySide) continue;
+    const m = moves[i];
+    const ok = await sendToDevice([0x7a, m.from, m.to]);
+    if (ok) {
+      log(`已把对方走子发给设备：${m.from} → ${m.to}`);
     }
   }
   forwarded = moves.length;
@@ -593,6 +624,7 @@ async function createRoom() {
     roomCode = r.room; role = r.role; seq = -1; moves = []; forwarded = 0; xqSel = null;
     render(); startPolling();
     log(`已创建${game === 'xiangqi' ? '象棋' : '五子棋'}房间 ${roomCode}，你是红方/先手`);
+    if (ble.connected && game === 'xiangqi') await setDeviceSide(role);
   } catch (e) { log('创建房间失败：' + (e.message || e)); }
 }
 
@@ -605,6 +637,7 @@ async function joinRoom() {
     syncTabs();
     render(); startPolling();
     log(`已加入${game === 'xiangqi' ? '象棋' : '五子棋'}房间 ${roomCode}，你是黑方/后手`);
+    if (ble.connected && game === 'xiangqi') await setDeviceSide(role);
   } catch (e) {
     log('加入房间失败：' + (e.message || e));
   }
@@ -628,6 +661,7 @@ async function restartGame() {
     await api('/api/restart', { method: 'POST', body: JSON.stringify({ room: roomCode, role }) });
     xqSel = null; forwarded = 0;
     await pollNow();
+    if (ble.connected && role && game === 'xiangqi') await setDeviceSide(role);
     log('已重新开始');
   } catch (e) { log('重开失败：' + (e.message || e)); }
 }
@@ -649,8 +683,8 @@ canvas.addEventListener('click', async (ev) => {
   const px = (ev.clientX - rect.left) * scale;
   const py = (ev.clientY - rect.top) * scale;
   if (game === 'xiangqi') {
-    if (role === 'red' && ble.connected) {
-      log('当前由喵喵机执红走子，请在设备上操作');
+    if (ble.connected && role) {
+      log(`当前由本机喵喵机执${role === 'red' ? '红' : '黑'}走子，请在设备上操作`);
       return;
     }
     const gx = Math.round((px - geom.margin) / geom.cell);
@@ -718,7 +752,12 @@ async function connectDevice() {
     $('btnBleDisconnect').disabled = false;
     $('btnBleConnect').disabled = true;
     forwarded = moves.length;
-    log('已连接喵喵机：设备执红，设备走子将自动同步到房间');
+    if (roomCode && role && game === 'xiangqi') {
+      log(`已连接喵喵机：本机执${role === 'red' ? '红' : '黑'}方，正在同步棋盘…`);
+      await setDeviceSide(role);
+    } else {
+      log('已连接喵喵机：请创建/加入象棋房间，将自动设置设备执红/执黑');
+    }
     updateStatus();
   } catch (e) {
     log('连接设备失败：' + (e.message || e), 'err');
@@ -729,17 +768,25 @@ function onDeviceNotify(e) {
   const dv = e.target.value;
   const a = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength).slice();
   if (!a.length) return;
+  if (a[0] === 0x79 && a.length >= 2) {
+    if (a[1] !== 0) log('设置设备执子方失败：请先在设备进入 工具箱 → 中国象棋 → 联机对战');
+    return;
+  }
+  if (a[0] === 0x7a && a.length >= 2) {
+    if (a[1] !== 0) log('设备未接受对方走子（请确认两台设备都已进入联机对战并重新开始）', 'warn');
+    return;
+  }
   if (a[0] === 0x7b && a.length >= 3) {
     const from = a[1], to = a[2];
     log(`设备走子：${from} → ${to}`);
-    if (roomCode && role === 'red' && game === 'xiangqi') {
+    if (roomCode && role && game === 'xiangqi') {
       if (role !== turnRole()) {
-        log('现在不是红方回合，已忽略设备走子');
+        log(`现在不是${role === 'red' ? '红' : '黑'}方回合，已忽略设备走子`);
         return;
       }
       sendMove(from, to);
     } else {
-      log('请先创建/加入象棋房间（红方）再使用设备桥接');
+      log('请先创建/加入象棋房间再使用设备桥接');
     }
   }
 }

@@ -59,6 +59,8 @@
   .kv .v { font-family: var(--mono); word-break: break-all; }
   input[type="file"] { width: 100%; padding: 10px; border: 1px dashed var(--line); border-radius: 8px;
     background: var(--card2); color: var(--text); font-size: 12.5px; }
+  input[type="text"], input[type="password"] { flex: 1 1 160px; min-width: 0; padding: 9px 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card2); color: var(--text); font-size: 12.5px; }
   .progress { height: 10px; border-radius: 999px; background: var(--card2); overflow: hidden; margin: 14px 0 8px; border: 1px solid var(--line); }
   .progress > div { height: 100%; width: 0%; background: linear-gradient(90deg, #2f81f7, #56d364); transition: width .15s; }
   #stageText { font-size: 12.5px; color: var(--muted); min-height: 20px; font-family: var(--mono); }
@@ -112,6 +114,25 @@
     </div>
     <div id="deviceInfo" class="kv" style="margin-top:12px">
       <div class="k">状态</div><div class="v">连接后点击「读取信息」</div>
+    </div>
+  </section>
+
+  <section class="card" id="wifiCard">
+    <h2><span class="dot"></span>设备 WiFi 联网（自动对时 / 今日天气）</h2>
+    <div class="stack">
+      <div class="row">
+        <input type="text" id="wifiSsid" placeholder="WiFi 名称（SSID）" autocomplete="off">
+        <input type="password" id="wifiPass" placeholder="WiFi 密码（开放网络留空）" autocomplete="off">
+      </div>
+      <div class="row">
+        <input type="text" id="wifiCity" placeholder="城市（默认北京）" value="北京">
+        <button id="btnWifiSave" disabled>保存 WiFi 并联网获取</button>
+        <span id="wifiPill" class="pill">未配置</span>
+      </div>
+      <div class="hint">
+        设备会保存这组 WiFi 配置，之后在<b>开机</b>与进入 <b>工具箱 → 今日天气</b> 时自动连接该 WiFi，通过 SNTP 同步时间并从 Open-Meteo 获取今日天气，不依赖手机常驻。
+        位置优先使用浏览器定位（拒绝或超时则使用所选城市/北京坐标）。仅支持 2.4 GHz WiFi；保存时请保持设备解锁并靠近手机/电脑。
+      </div>
     </div>
   </section>
 
@@ -270,6 +291,11 @@ function updateUI() {
   $('btnSettings').disabled = !canQuery || mode !== 'reader';
   $('btnSyncTime').disabled = !canQuery || mode !== 'reader';
   $('btnSyncWeather').disabled = !canQuery || mode !== 'reader';
+  $('btnWifiSave').disabled = !canQuery || mode !== 'reader';
+  $('wifiPill').textContent = mode === 'reader'
+    ? (connected ? '可配置' : '未连接设备')
+    : '仅自定义固件';
+  $('wifiPill').className = 'pill ' + (mode === 'reader' && connected ? 'ok' : '');
   $('btnFlash').disabled = !connected || !firmware || flashing || !mode;
   $('btnCancel').disabled = !flashing;
 
@@ -696,6 +722,49 @@ async function syncWeatherNow() {
   const text = await fetchWeatherText();
   await readerPushWeather(text);
   log('已同步今日天气：' + text.replace(/\n/g, ' / '), 'ok');
+}
+
+/* ---- 设备 WiFi 联网配置（0x7D）：保存后设备自动连接 WiFi 对时+获取天气 ---- */
+async function readerPushWifiConfig() {
+  if (!reader) throw new Error('未连接');
+  const ssid = ($('wifiSsid').value || '').trim();
+  const pass = $('wifiPass').value || '';
+  const city = ($('wifiCity').value || '').trim() || '北京';
+  if (!ssid) throw new Error('请输入 WiFi 名称（SSID）');
+  if (new TextEncoder().encode(ssid).length > 32) throw new Error('WiFi 名称过长（最多 32 字节）');
+  if (new TextEncoder().encode(pass).length > 64) throw new Error('WiFi 密码过长（最多 64 字节）');
+  if (ssid.includes('\n') || pass.includes('\n')) throw new Error('WiFi 名称/密码不能包含换行');
+
+  let lat = 39.9042, lon = 116.4074;
+  try {
+    if (navigator.geolocation) {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject,
+          { timeout: 3000, maximumAge: 3600 * 1000 });
+      });
+      lat = pos.coords.latitude;
+      lon = pos.coords.longitude;
+    }
+  } catch (e) {}
+
+  const payload = `ssid=${ssid}\npass=${pass}\nlat=${lat.toFixed(4)}\nlon=${lon.toFixed(4)}\ncity=${city}\ntz=${-new Date().getTimezoneOffset() / 60}\n`;
+  const raw = new TextEncoder().encode(payload);
+  if (raw.length > 200) throw new Error('配置文本过长（请缩短城市名）');
+  clearReaderQueue();
+  const pkt = new Uint8Array(1 + raw.length);
+  pkt[0] = 0x7d;
+  pkt.set(raw, 1);
+  await readerWrite(pkt, true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7d, 4000, '保存 WiFi 配置');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备保存 WiFi 配置失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+  try {
+    localStorage.setItem('mp_wifi_cfg', JSON.stringify({ ssid, pass, city }));
+  } catch (e) {}
+  $('wifiPill').textContent = '已保存 · 设备联网中';
+  $('wifiPill').className = 'pill ok';
+  log(`已保存设备 WiFi「${ssid}」，设备将自动连接并更新时间和天气（稍后可在设备 工具箱 → 今日天气 查看）`, 'ok');
 }
 
 async function autoSyncAfterConnect() {
@@ -1361,6 +1430,10 @@ $('btnSyncWeather').addEventListener('click', async () => {
   try { await syncWeatherNow(); } catch (e) { log(e.message || String(e), 'err'); }
 });
 
+$('btnWifiSave').addEventListener('click', async () => {
+  try { await readerPushWifiConfig(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
 $('fwFile').addEventListener('change', async (e) => {
   const f = e.target.files && e.target.files[0];
   firmware = null;
@@ -1427,6 +1500,14 @@ if (!navigator.bluetooth) {
 } else {
   log('就绪：点击「扫描并连接」选择设备（MPP_E2S / Paperang_E2 / Paperang_E2S）', 'info');
 }
+try {
+  const w = JSON.parse(localStorage.getItem('mp_wifi_cfg') || 'null');
+  if (w) {
+    $('wifiSsid').value = w.ssid || '';
+    $('wifiPass').value = w.pass || '';
+    $('wifiCity').value = w.city || '北京';
+  }
+} catch (e) {}
 updateUI();
 </script>
 </body>

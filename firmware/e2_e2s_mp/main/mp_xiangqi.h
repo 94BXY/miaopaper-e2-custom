@@ -20,7 +20,8 @@ typedef struct {
     uint8_t done;      /* 1=已分胜负 */
     uint8_t win;       /* 获胜方 1/2 */
     uint8_t check;     /* 1=当前走棋方被将军 */
-    uint8_t mode;      /* 0=本地双人 1=联机（设备执红，远端执黑） */
+    uint8_t mode;      /* 0=本地双人 1=联机（本机与远端各执一方） */
+    uint8_t side;      /* 联机模式下本机执子方：1=红 2=黑（本地模式忽略） */
 } xq_state_t;
 
 static inline uint8_t xq_side(uint8_t v) { return (uint8_t)(v >> 3); }

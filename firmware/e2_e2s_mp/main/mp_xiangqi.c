@@ -155,6 +155,7 @@ void xq_reset(xq_state_t *s, uint8_t mode)
 {
     memset(s, 0, sizeof(*s));
     s->mode = mode;
+    s->side = 1;             /* 联机默认本机执红，可由 0x79 切换 */
     s->turn = 1;             /* 红先 */
     s->cx = 4;
     s->cy = 7;

@@ -63,6 +63,7 @@
 #include "mp_tts.h"
 #include "mp_ui.h"
 #include "mp_wifi.h"
+#include "mp_net.h"
 #include "power.h"
 #include "rc_common.h"
 #include "reader_cfg.h"
@@ -5260,6 +5261,20 @@ static void ble_set_time(const mp_ble_req_t *req)
     apply_time(unix_s, year, d[6], d[7], d[8], now_ms());
 }
 
+void mp_app_net_set_time(uint32_t local_unix)
+{
+    if (local_unix < (uint32_t)MP_TIME_MIN_VALID_UNIX ||
+        local_unix >= (uint32_t)MP_TIME_MAX_VALID_UNIX) {
+        return;
+    }
+    uint32_t days = local_unix / 86400u;
+    uint16_t y = MP_TIME_DEFAULT_YEAR;
+    uint8_t m = 1, d = 1;
+    civil_from_days(days, &y, &m, &d);
+    uint8_t week = (uint8_t)((days + 3u) % 7u + 1u);
+    apply_time(local_unix, y, m, d, week, now_ms());
+}
+
 /* ------------------------------------------------------------------ *
  * 蓝牙原地固件自更新（0x50..0x54，不动官方槽/分区表/Bootloader）
  * ------------------------------------------------------------------ */
@@ -5713,7 +5728,7 @@ void mp_app_ble_req(const mp_ble_req_t *req)
         reply_st(0x7C, rc == 0 ? MP_ST_OK : MP_ST_FAIL);
         break;
     }
-    case 0x7A: { /* 联机象棋：远端（黑方）走子 [from][to] */
+    case 0x7A: { /* 联机象棋：远端（对方）走子 [from][to] */
         uint8_t st = MP_ST_BAD_PARAM;
         if (req->len >= 2u) {
             int rc = mp_extra_chess_remote(req->data[0], req->data[1]);
@@ -5721,6 +5736,21 @@ void mp_app_ble_req(const mp_ble_req_t *req)
         }
         uint8_t p[2] = {0x7A, st};
         (void)mp_ble_notify(p, sizeof(p));
+        break;
+    }
+    case 0x79: { /* 联机象棋：设置本机执子方 [side] 并重置棋局 */
+        uint8_t st = MP_ST_BAD_PARAM;
+        if (req->len >= 1u) {
+            int rc = mp_extra_chess_set_side(req->data[0]);
+            st = (rc == 0) ? MP_ST_OK : (rc == 1 ? MP_ST_FAIL : MP_ST_BAD_PARAM);
+        }
+        uint8_t p[2] = {0x79, st};
+        (void)mp_ble_notify(p, sizeof(p));
+        break;
+    }
+    case 0x7D: { /* 设备 WiFi 联网配置（ssid/pass/lat/lon/city/tz 文本） */
+        int rc = mp_net_save_config(req->data, req->len);
+        reply_st(0x7D, rc == 0 ? MP_ST_OK : MP_ST_FAIL);
         break;
     }
     case 0x60:
@@ -6246,6 +6276,7 @@ void mp_app_tick(uint32_t now)
 
     ble_auto_off_check(now);
     mp_wifi_tick(now);
+    mp_net_tick(now);
     if (mp_app_state.screen == MP_SCREEN_POMODORO && mp_custom_pomo_tick(now)) {
         page_commit();
     }
@@ -6715,6 +6746,7 @@ void mp_app_run(void)
 
         /* 0) 执行 WiFi HTTP 任务投递过来的 SD 写入作业（保持 mp_store 单任务访问）。 */
         mp_wifi_poll();
+        mp_net_poll();
 
         /* 1) 先抽干 BLE 队列（§7.4 的流控：上传期间不重绘）。 */
         while (mp_ble_req_get(&r, 0)) {

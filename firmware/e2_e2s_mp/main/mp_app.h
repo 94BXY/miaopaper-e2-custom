@@ -197,3 +197,6 @@ int mp_app_wifi_status(char *out, size_t cap);
 int mp_app_wifi_books(char *out, size_t cap);
 int mp_app_wifi_set_time(uint32_t unix_s, uint16_t year, uint8_t month,
                          uint8_t day, uint8_t week);
+
+/* WiFi 联网 SNTP 对时（本地墙钟秒，app 任务上下文）。 */
+void mp_app_net_set_time(uint32_t local_unix);

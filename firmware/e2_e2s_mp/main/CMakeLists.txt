@@ -26,6 +26,7 @@ idf_component_register(
          "mp_guard.c"
          "mp_ltvox.c"
          "mp_wifi.c"
+         "mp_net.c"
     INCLUDE_DIRS "."
 
     # Public: the mp_* headers are included across the modules and by main.c,

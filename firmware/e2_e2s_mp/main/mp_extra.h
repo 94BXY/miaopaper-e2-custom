@@ -49,8 +49,14 @@ void mp_extra_render(uint8_t *fb, const mp_ui_state_t *st);
 /* 当前是否在倒计时/秒表/联机象棋对局中（用于阻止深睡）。 */
 bool mp_extra_busy(void);
 
-/* 联机象棋：应用远端（黑方）走子。返回 0 成功，1 非法/非对局，2 未在联机模式。 */
+/* 联机象棋：应用远端（对方）走子。返回 0 成功，1 非法/非对局，2 未在联机模式。 */
 int mp_extra_chess_remote(uint8_t from, uint8_t to);
+
+/* 联机象棋：设置本机执子方（1=红 2=黑）并重置棋局。返回 0 成功，1 参数错误，2 未在联机模式。 */
+int mp_extra_chess_set_side(uint8_t side);
 
 /* 今日天气：手机通过 BLE 0x7C 推送 UTF-8 文本并落盘；返回 0 成功，-1 失败。 */
 int mp_extra_weather_set(const uint8_t *data, uint16_t len);
+
+/* 标记扩展应用界面需要重绘（如 WiFi 联网更新天气后）。 */
+void mp_extra_invalidate(void);

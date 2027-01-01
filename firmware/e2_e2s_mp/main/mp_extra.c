@@ -24,6 +24,7 @@
 #include "mp_font.h"
 #include "mp_store.h"
 #include "mp_xiangqi.h"
+#include "mp_net.h"
 #include "rc_common.h"
 
 #ifdef ESP_PLATFORM
@@ -67,6 +68,7 @@ typedef struct {
     xq_state_t xq;
     uint8_t xq_started;   /* 0=模式选择页 1=对局中 */
     uint8_t xq_dirty;     /* 远端走子后置 1，由 tick 触发重绘 */
+    uint8_t xq_side_pref; /* 联机本机执子方预设：0/1=红 2=黑 */
 
     /* 猜数字 */
     uint8_t gnum, guess, tries;
@@ -105,6 +107,11 @@ int mp_extra_weather_set(const uint8_t *data, uint16_t len)
     (void)fwrite(s_weather, 1, n, f);
     fclose(f);
     return 0;
+}
+
+void mp_extra_invalidate(void)
+{
+    ex.xq_dirty = 1;
 }
 
 static uint32_t ex_rnd(void)
@@ -632,11 +639,13 @@ void mp_extra_enter(uint8_t app_id)
         ex.sub = 0;
         ex.xq_started = 0;
         ex.xq_dirty = 0;
+        ex.xq_side_pref = 1;
         xq_reset(&ex.xq, 0);
         break;
     case MP_EX_WEATHER:
         weather_load();
         ex.item = 0;
+        mp_net_request_sync(false);
         break;
     case MP_EX_COIN:
         ex.sub = 0;
@@ -785,6 +794,13 @@ void mp_extra_key(uint8_t key, bool is_long)
                 ex.sub = (uint8_t)(ex.sub ? 0u : 1u);
             } else if (key == KEY_OK) {
                 xq_reset(&ex.xq, ex.sub ? 1u : 0u);
+                if (ex.sub) {
+                    ex.xq.side = (ex.xq_side_pref == 2u) ? 2u : 1u;
+                    if (ex.xq.side == 2u) {
+                        ex.xq.cx = 4;
+                        ex.xq.cy = 2;
+                    }
+                }
                 ex.xq_started = 1;
             }
             break;
@@ -801,11 +817,17 @@ void mp_extra_key(uint8_t key, bool is_long)
             }
             break;
         }
-        if (key == KEY_PREV) ex.xq.cx = (uint8_t)((ex.xq.cx + XQ_W - 1) % XQ_W);
-        else if (key == KEY_NEXT) ex.xq.cx = (uint8_t)((ex.xq.cx + 1) % XQ_W);
-        else if (key == KEY_FUNC) ex.xq.cy = (uint8_t)((ex.xq.cy + 1) % XQ_H);
-        else if (key == KEY_MENU) ex.xq.cy = (uint8_t)((ex.xq.cy + XQ_H - 1) % XQ_H);
-        else if (key == KEY_OK) {
+        bool my_turn = (ex.xq.mode != 1u) || (ex.xq.turn == ex.xq.side);
+        bool flip = (ex.xq.mode == 1u) && (ex.xq.side == 2u);
+        if (key == KEY_PREV) {
+            ex.xq.cx = (uint8_t)((ex.xq.cx + (flip ? 1 : XQ_W - 1)) % XQ_W);
+        } else if (key == KEY_NEXT) {
+            ex.xq.cx = (uint8_t)((ex.xq.cx + (flip ? XQ_W - 1 : 1)) % XQ_W);
+        } else if (key == KEY_FUNC) {
+            ex.xq.cy = (uint8_t)((ex.xq.cy + (flip ? 1 : XQ_H - 1)) % XQ_H);
+        } else if (key == KEY_MENU) {
+            ex.xq.cy = (uint8_t)((ex.xq.cy + (flip ? XQ_H - 1 : 1)) % XQ_H);
+        } else if (key == KEY_OK && my_turn) {
             int idx = ex.xq.cy * XQ_W + ex.xq.cx;
             uint8_t v = ex.xq.b[idx];
             if (!ex.xq.sel) {
@@ -825,7 +847,7 @@ void mp_extra_key(uint8_t key, bool is_long)
                 uint8_t mover = ex.xq.turn;
                 if (xq_apply_move(&ex.xq, fx, fy, tx, ty) == 0) {
                     ex.xq.sel = 0;
-                    if (ex.xq.mode == 1u && mover == 1u) {
+                    if (ex.xq.mode == 1u && mover == ex.xq.side) {
 #ifdef ESP_PLATFORM
                         uint8_t p[3] = {0x7B, (uint8_t)(fy * XQ_W + fx),
                                         (uint8_t)(ty * XQ_W + tx)};
@@ -928,13 +950,37 @@ int mp_extra_chess_remote(uint8_t from, uint8_t to)
     if (ex.app != MP_EX_XIANGQI || !ex.xq_started || ex.xq.mode != 1u) {
         return 2;
     }
-    if (ex.xq.done || ex.xq.turn != 2u || from >= XQ_N || to >= XQ_N) {
+    uint8_t remote = (ex.xq.side == 1u) ? 2u : 1u;
+    if (ex.xq.done || ex.xq.turn != remote || from >= XQ_N || to >= XQ_N) {
         return 1;
     }
     int fx = from % XQ_W, fy = from / XQ_W;
     int tx = to % XQ_W, ty = to / XQ_W;
     if (xq_apply_move(&ex.xq, fx, fy, tx, ty) != 0) {
         return 1;
+    }
+    ex.xq.sel = 0;
+    ex.xq_dirty = 1;
+    return 0;
+}
+
+int mp_extra_chess_set_side(uint8_t side)
+{
+    if (side != 1u && side != 2u) {
+        return 1;
+    }
+    if (ex.app != MP_EX_XIANGQI) {
+        return 2;
+    }
+    ex.xq_side_pref = side;
+    if (!ex.xq_started || ex.xq.mode != 1u) {
+        return 0;              /* 尚未开始联机对局：记住执子方，开始后生效 */
+    }
+    xq_reset(&ex.xq, 1u);
+    ex.xq.side = side;
+    if (side == 2u) {
+        ex.xq.cx = 4;
+        ex.xq.cy = 2;
     }
     ex.xq.sel = 0;
     ex.xq_dirty = 1;
@@ -1227,13 +1273,14 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
             int fg = sel ? 0 : 1;
             mp_utf8_draw_px(fb, 22, y + 4, i == 0 ? "本地双人" : "联机对战", 16, 100, fg);
             mp_utf8_draw_px(fb, 130, y + 6,
-                            i == 0 ? "同机轮流走棋" : "设备执红 · 手机桥接",
+                            i == 0 ? "同机轮流走棋" : "手机桥接 · 自动定边",
                             10, 110, fg);
         }
         ex_hint(fb, "[◀▶]选择 [○]开始 长按[×]退出");
         return;
     }
 
+    const bool flip = (ex.xq.mode == 1u) && (ex.xq.side == 2u);
     const int x0 = 14, y0 = 24, cs = 10;
     for (int i = 0; i < XQ_H; i++) {
         gfx_hline(fb, x0, x0 + (XQ_W - 1) * cs, y0 + i * cs, 1);
@@ -1251,7 +1298,9 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
         for (int x = 0; x < XQ_W; x++) {
             uint8_t v = ex.xq.b[y * XQ_W + x];
             if (!v) continue;
-            int px = x0 + x * cs - 5, py = y0 + y * cs - 5;
+            int dx = flip ? (XQ_W - 1 - x) : x;
+            int dy = flip ? (XQ_H - 1 - y) : y;
+            int px = x0 + dx * cs - 5, py = y0 + dy * cs - 5;
             int side = xq_side(v);
             int type = xq_type(v);
             if (side == 1) {
@@ -1265,9 +1314,15 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     }
     /* 选中框 + 光标框 */
     if (ex.xq.sel) {
-        gfx_frame(fb, x0 + ex.xq.sx * cs - 6, y0 + ex.xq.sy * cs - 6, 12, 12, 1);
+        int dx = flip ? (XQ_W - 1 - ex.xq.sx) : ex.xq.sx;
+        int dy = flip ? (XQ_H - 1 - ex.xq.sy) : ex.xq.sy;
+        gfx_frame(fb, x0 + dx * cs - 6, y0 + dy * cs - 6, 12, 12, 1);
     }
-    gfx_frame(fb, x0 + ex.xq.cx * cs - 5, y0 + ex.xq.cy * cs - 5, 10, 10, 1);
+    {
+        int dx = flip ? (XQ_W - 1 - ex.xq.cx) : ex.xq.cx;
+        int dy = flip ? (XQ_H - 1 - ex.xq.cy) : ex.xq.cy;
+        gfx_frame(fb, x0 + dx * cs - 5, y0 + dy * cs - 5, 10, 10, 1);
+    }
 
     /* 右侧信息栏 */
     const int rx = 104;
@@ -1276,8 +1331,15 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
         mp_utf8_draw_px(fb, rx, 42, "[○]再来一局", 10, 140, 1);
     } else {
         const char *who;
-        if (ex.xq.turn == 1) who = ex.xq.mode ? "红方(你)" : "红方走";
-        else who = ex.xq.mode ? "黑方(远端)" : "黑方走";
+        if (ex.xq.mode) {
+            if (ex.xq.turn == ex.xq.side) {
+                who = (ex.xq.turn == 1u) ? "红方(你)" : "黑方(你)";
+            } else {
+                who = (ex.xq.turn == 1u) ? "红方(远端)" : "黑方(远端)";
+            }
+        } else {
+            who = (ex.xq.turn == 1u) ? "红方走" : "黑方走";
+        }
         mp_utf8_draw_px(fb, rx, 20, who, 12, 140, 1);
         if (ex.xq.check) {
             mp_utf8_draw_px(fb, rx, 36, "将军！", 10, 140, 1);
@@ -1287,7 +1349,10 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
                                                : k_xq_black[xq_type(v) & 7];
             mp_utf8_draw_px(fb, rx, 36, nm, 10, 140, 1);
         }
-        mp_utf8_draw_px(fb, rx, 50, ex.xq.mode ? "联机 红方" : "本地双人", 10, 140, 1);
+        mp_utf8_draw_px(fb, rx, 50,
+                        ex.xq.mode ? (ex.xq.side == 1u ? "联机 红方" : "联机 黑方")
+                                   : "本地双人",
+                        10, 140, 1);
         mp_utf8_draw_px(fb, rx, 66, "[○]选/走", 10, 140, 1);
         mp_utf8_draw_px(fb, rx, 80, "[▭]下 [×]上", 10, 140, 1);
         mp_utf8_draw_px(fb, rx, 94, "长按[▭]重开", 10, 140, 1);
@@ -1396,11 +1461,16 @@ static void render_extra(uint8_t *fb, const mp_ui_state_t *st)
         render_card(fb, st, "历史上的今天", k_today[ex.item % ARR_N(k_today)]);
         ex_hint(fb, "[◀▶]翻页  长按[×]返回");
         break;
-    case MP_EX_WEATHER:
+    case MP_EX_WEATHER: {
         render_card(fb, st, "今日天气",
-                    s_weather[0] ? s_weather : "尚未同步天气\n连接手机网页客户端后自动更新");
-        ex_hint(fb, "连接手机后自动同步  长按[×]返回");
+                    s_weather[0] ? s_weather : "尚未同步天气\n网页客户端设置 WiFi 后自动获取");
+        const char *ns = mp_net_status_text();
+        if (ns && ns[0]) {
+            mp_utf8_draw_px(fb, 10, 86, ns, 10, 230, 1);
+        }
+        ex_hint(fb, "自动联网更新  长按[×]返回");
         break;
+    }
     default:
         break;
     }
