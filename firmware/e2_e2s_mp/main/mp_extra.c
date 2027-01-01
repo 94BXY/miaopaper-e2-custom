@@ -822,23 +822,20 @@ void mp_extra_key(uint8_t key, bool is_long)
             }
             break;
         }
-        if (key == KEY_FUNC && is_long) {
-            mp_chess_link_stop();
-            ex.xq_started = 0;
-            ex.sub = 0;
-            ex.xq_wifi = 0;
+        /* 键位：◀左 ▶右 ○上 ×下 ▭落子/选子，长按 ▭ 重开，长按 × 退出。 */
+        if ((key == KEY_FUNC && is_long) || (ex.xq.done && key == KEY_FUNC && !is_long)) {
+            if (ex.xq.mode == 1u) {
+                mp_extra_chess_reset_online();
+                if (ex.xq_wifi) {
+                    (void)mp_chess_link_send_reset();
+                }
+            } else {
+                xq_reset(&ex.xq, 0);
+            }
+            ex.xq_dirty = 1;
             break;
         }
         if (ex.xq.done) {
-            if (key == KEY_OK) {
-                if (ex.xq.mode == 1u && ex.xq_wifi) {
-                    mp_extra_chess_reset_online();
-                    (void)mp_chess_link_send_reset();
-                } else {
-                    uint8_t m = ex.xq.mode;
-                    xq_reset(&ex.xq, m);
-                }
-            }
             break;
         }
         bool my_turn = (ex.xq.mode != 1u) || (ex.xq.turn == ex.xq.side);
@@ -850,11 +847,11 @@ void mp_extra_key(uint8_t key, bool is_long)
             ex.xq.cx = (uint8_t)((ex.xq.cx + (flip ? 1 : XQ_W - 1)) % XQ_W);
         } else if (key == KEY_NEXT) {
             ex.xq.cx = (uint8_t)((ex.xq.cx + (flip ? XQ_W - 1 : 1)) % XQ_W);
-        } else if (key == KEY_FUNC) {
+        } else if (key == KEY_OK) {
             ex.xq.cy = (uint8_t)((ex.xq.cy + (flip ? 1 : XQ_H - 1)) % XQ_H);
         } else if (key == KEY_MENU) {
             ex.xq.cy = (uint8_t)((ex.xq.cy + (flip ? XQ_H - 1 : 1)) % XQ_H);
-        } else if (key == KEY_OK && my_turn) {
+        } else if (key == KEY_FUNC && my_turn) {
             int idx = ex.xq.cy * XQ_W + ex.xq.cx;
             uint8_t v = ex.xq.b[idx];
             if (!ex.xq.sel) {
@@ -1421,7 +1418,7 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     const int rx = 112;
     if (ex.xq.done) {
         mp_utf8_draw_px(fb, rx, 14, ex.xq.win == 1 ? "红方胜！" : "黑方胜！", 12, 132, 1);
-        mp_utf8_draw_px(fb, rx, 42, "[○]再来一局", 12, 132, 1);
+        mp_utf8_draw_px(fb, rx, 42, "[▭]再来一局", 12, 132, 1);
     } else {
         const char *who;
         if (ex.xq.mode) {
@@ -1450,10 +1447,11 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
             line3 = "本地双人";
         }
         mp_utf8_draw_px(fb, rx, 42, line3, 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 58, "[○]选/走", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 72, "[▭]下 [×]上", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 86, "长按[▭]返回", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 100, "长按[×]退出", 10, 132, 1);
+        mp_utf8_draw_px(fb, rx, 56, "[◀▶]左右", 10, 132, 1);
+        mp_utf8_draw_px(fb, rx, 70, "[○]上 [×]下", 10, 132, 1);
+        mp_utf8_draw_px(fb, rx, 84, "[▭]落子/选", 10, 132, 1);
+        mp_utf8_draw_px(fb, rx, 98, "长按[▭]重开", 10, 132, 1);
+        mp_utf8_draw_px(fb, rx, 112, "长按[×]退出", 10, 132, 1);
     }
 }
 
