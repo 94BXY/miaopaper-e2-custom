@@ -160,7 +160,7 @@
       <select id="fwPreset">
         <option value="">— 直接选择内置固件版本 —</option>
         <optgroup label="本仓库稳定版（推荐）">
-          <option value="fw/miaopaper_e2_e2s_1.6.24.bin">1.6.24-custom（推荐 · 服务器联机象棋 · 字号10/12/14 · 修复测速预留失败）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.25.bin">1.6.25-custom（推荐 · 修复WiFi联网/传文件失败 · 服务器联机象棋 · 字号10/12/14）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
         </optgroup>
@@ -1533,10 +1533,11 @@ $('wifiScanList').addEventListener('change', (e) => {
 });
 
 const FW_DOCS = {
-  'miaopaper_e2_e2s_1.6.24.bin': {
-    title: '1.6.24-custom（本仓库最新稳定版）',
+  'miaopaper_e2_e2s_1.6.25.bin': {
+    title: '1.6.25-custom（本仓库最新稳定版）',
     subtitle: '作者：本仓库维护（B站 UID 3546735544634024） · 适用于 E2 / E2S（8 MB Flash）',
     features: [
+      '修复 1.6.22 误裁剪 mbedTLS 算法导致的 WiFi 连不上（“联网失败，请检查 WiFi 配置”）与 WiFi 传文件失败：恢复 SHA1/MD5/PKCS5/CCM/PKCS1_V15 等。',
       '修复设置→测速显示“预留失败 二次=0”：测速前先让出蓝牙内存，并把安全余量阈值从 32 KB 降到 12 KB。',
       '阅读字号恢复 10/12/14 三档（10px 回归，移除 16px），小字更不容易显示不全。',
       '下棋（中国象棋）时不再显示右上角电量栏，避免与棋盘/按键提示重叠。',

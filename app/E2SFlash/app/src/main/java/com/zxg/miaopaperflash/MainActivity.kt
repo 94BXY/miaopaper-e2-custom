@@ -102,6 +102,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
@@ -212,6 +214,7 @@ class MainActivity : ComponentActivity() {
     private val ttsDraft = mutableStateOf<NamedDraft?>(null)
     private val bookListText = mutableStateOf("")
     private val deviceStatusText = mutableStateOf("")
+    private val watchBuild: Boolean by lazy { getString(R.string.watch_build) == "1" }
 
     private val main = Handler(Looper.getMainLooper())
     private val working = AtomicBoolean()
@@ -351,6 +354,7 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                     WorkbenchScreen(
                         versionLabel = versionLabel,
                         state = state.value,
@@ -424,7 +428,14 @@ class MainActivity : ComponentActivity() {
                         onSendVocabAudio = { startSendVocabAudio() },
                         onPickTts = { launchDocumentPicker(pickTtsFile, arrayOf("*/*")) },
                         onSendTts = { startSendTts() },
-                        onOpenWebUpdate = { launchDocumentPicker(pickFirmware, arrayOf("*/*")) },
+                        onOpenWebUpdate = {
+                            if (watchBuild) {
+                                // 手表没有系统文件选择器：直接自动下载最新固件再刷机。
+                                downloadFirmwareAndFlash("latest", "https://pzydydq.traesite.cn/miaopaper_e2_e2s.bin")
+                            } else {
+                                launchDocumentPicker(pickFirmware, arrayOf("*/*"))
+                            }
+                        },
                         onCancel = {
                             AppLog.w("APP", "用户点击取消当前任务")
                             worker?.interrupt()
@@ -433,6 +444,7 @@ class MainActivity : ComponentActivity() {
                             if (!state.value.busy) state.value = UiState()
                         },
                     )
+                    }
                 }
             }
         }
@@ -1121,31 +1133,84 @@ class MainActivity : ComponentActivity() {
         launch("RD-FIRMWARE") {
             val name = displayName(uri, "firmware.bin")
             val bytes = readUriBytes(uri, MAX_IMAGE + 1)
-            if (bytes.size > MAX_IMAGE) {
-                AppLog.w("FW", "固件体积超限 file=$name size=${bytes.size}")
-                return@launch UiState(title = "固件过大", detail = "不能超过 1.93 MB", tone = Tone.ERROR)
+            acceptFirmwareBytes(name, bytes)
+        }
+    }
+
+    /* 校验并加载固件字节：本地文件与手表版在线下载共用。 */
+    private fun acceptFirmwareBytes(name: String, bytes: ByteArray): UiState {
+        if (bytes.size > MAX_IMAGE) {
+            AppLog.w("FW", "固件体积超限 file=$name size=${bytes.size}")
+            return UiState(title = "固件过大", detail = "不能超过 1.93 MB", tone = Tone.ERROR)
+        }
+        if (bytes.size < 0x1000 || (bytes[0].toInt() and 0xFF) != 0xE9) {
+            val head = if (bytes.isNotEmpty()) String.format(Locale.US, "0x%02X", bytes[0].toInt() and 0xFF) else "empty"
+            AppLog.w("FW", "固件魔数或大小无效 file=$name size=${bytes.size} magic=$head")
+            return UiState(title = "固件无效", detail = "需 ESP32 app .bin", tone = Tone.ERROR)
+        }
+        val desc = parseEspAppDesc(bytes)
+        val sha = sha256Hex(bytes)
+        val loaded = FirmwareInfo(
+            fileName = name,
+            bytes = bytes,
+            sha256 = sha,
+            projectName = desc.first,
+            version = desc.second,
+            appElfSha256 = desc.third,
+        )
+        AppLog.i(
+            "FW",
+            "加载固件成功 file=$name size=${bytes.size} B project=${desc.first} version=${desc.second} sha256=${sha.take(16)} elfSha=${AppLog.shortHex(desc.third, 8)}",
+        )
+        main.post { firmware.value = loaded }
+        return UiState()
+    }
+
+    /* 手表版没有系统文件选择器：直接联网下载固件并进入刷机流程。 */
+    private fun downloadFirmwareAndFlash(label: String, url: String) {
+        if (!working.compareAndSet(false, true)) return
+        launch("RD-DLFW") {
+            stage("下载固件 $label…", url)
+            val bytes = downloadBytes(url, MAX_IMAGE + 1)
+            stage("校验固件 $label…")
+            acceptFirmwareBytes("miaopaper_e2_e2s_$label.bin", bytes)
+        }
+    }
+
+    private fun downloadBytes(url: String, maxBytes: Int): ByteArray {
+        var current = URL(url)
+        var redirects = 0
+        while (true) {
+            val conn = (current.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 20000
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", "InkReader")
             }
-            if (bytes.size < 0x1000 || (bytes[0].toInt() and 0xFF) != 0xE9) {
-                val head = if (bytes.isNotEmpty()) String.format(Locale.US, "0x%02X", bytes[0].toInt() and 0xFF) else "empty"
-                AppLog.w("FW", "固件魔数或大小无效 file=$name size=${bytes.size} magic=$head")
-                return@launch UiState(title = "固件无效", detail = "需 ESP32 app .bin", tone = Tone.ERROR)
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location")
+                    if (loc.isNullOrBlank() || redirects >= 4) throw IOException("下载失败：重定向异常")
+                    current = if (loc.startsWith("http")) URL(loc) else URL(current, loc)
+                    redirects++
+                    continue
+                }
+                if (code != 200) throw IOException("下载失败：HTTP $code")
+                conn.inputStream.use { input ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n)
+                        if (out.size() > maxBytes) break
+                    }
+                    return out.toByteArray()
+                }
+            } finally {
+                conn.disconnect()
             }
-            val desc = parseEspAppDesc(bytes)
-            val sha = sha256Hex(bytes)
-            val loaded = FirmwareInfo(
-                fileName = name,
-                bytes = bytes,
-                sha256 = sha,
-                projectName = desc.first,
-                version = desc.second,
-                appElfSha256 = desc.third,
-            )
-            AppLog.i(
-                "FW",
-                "加载固件成功 file=$name size=${bytes.size} B project=${desc.first} version=${desc.second} sha256=${sha.take(16)} elfSha=${AppLog.shortHex(desc.third, 8)}",
-            )
-            main.post { firmware.value = loaded }
-            UiState()
         }
     }
 
