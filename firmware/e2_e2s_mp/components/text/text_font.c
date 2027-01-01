@@ -24,11 +24,9 @@
 static const char *TAG = "text";
 
 #if defined(TEXT_ASSET_HZ_PACK)
-/* 压缩字库按 64 字块解压到 2 KiB 缓存；inflate 用 ESP32-S3 ROM 里的 miniz。 */
-extern size_t tinfl_decompress_mem_to_mem(void *pOut_buf, size_t out_buf_len,
-                                          const void *pSrc_buf, size_t src_buf_len,
-                                          int flags);
-#define TX_TINFL_ZLIB_HEADER 1
+/* 压缩字库按 64 字块解压到 2 KiB 缓存；用 font_pack 自带的轻量 inflate，
+ * 不能用 ROM 的 tinfl_decompress_mem_to_mem（它要在调用者栈上放 32 KiB 字典，
+ * 主任务栈只有 8 KiB，会直接栈溢出）。 */
 #define TX_PACK_BLOCK_GLYPHS 64u
 static uint8_t s_pack_cache[TX_PACK_BLOCK_GLYPHS * 32u];
 static uint8_t s_pack_cache_px;
@@ -256,10 +254,9 @@ static const uint8_t *glyph_for_slot_px(uint8_t px, uint16_t slot)
                 off1 > pk->data_len) {
                 return NULL;
             }
-            size_t got = tinfl_decompress_mem_to_mem(s_pack_cache, raw_len,
-                                                     pk->data + off0, off1 - off0,
-                                                     TX_TINFL_ZLIB_HEADER);
-            if (got == (size_t)-1 || got != raw_len) {
+            int got = font_pack_inflate_raw(s_pack_cache, raw_len,
+                                            pk->data + off0, off1 - off0);
+            if (got < 0 || (size_t)got != raw_len) {
                 s_pack_cache_blk = -1;
                 return NULL;
             }

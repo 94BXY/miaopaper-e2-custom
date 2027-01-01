@@ -18,8 +18,8 @@ android {
         applicationId "com.zxg.miaopaperflash"
         minSdk 26
         targetSdk 34
-        versionCode 45
-        versionName "1.6.3-wifi"
+        versionCode 46
+        versionName "1.6.6-wifi"
     }
     signingConfigs {
         release {
