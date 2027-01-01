@@ -218,10 +218,16 @@ static void cloud_task(void *arg)
     rp += 8;
     for (int i = 0; i < 6 && rp[i] && rp[i] != '"'; i++) s_room[i] = rp[i];
     s_room[6] = '\0';
-    if (strstr(resp, "\"role\":\"red\"")) s_side = 1;
-    else if (strstr(resp, "\"role\":\"black\"")) s_side = 2;
-    else goto fail;
-    s_state = 3;
+    if (strstr(resp, "\"role\":\"red\"")) {
+        s_side = 1;
+        /* 红方创建房间后要等黑方加入，未匹配时保持等待态 */
+        s_state = strstr(resp, "\"matched\":true") ? 3 : 2;
+    } else if (strstr(resp, "\"role\":\"black\"")) {
+        s_side = 2;
+        s_state = 3;
+    } else {
+        goto fail;
+    }
 
     while (!s_stop) {
         if (s_pending_reset) {
@@ -295,7 +301,15 @@ cleanup:
 
 int mp_chess_cloud_start(void)
 {
-    if (s_task != NULL) return -1;
+    if (s_task != NULL) {
+        /* 上一次联机任务还在收尾（可能卡在一次 HTTPS 请求里），先等它退出 */
+        s_stop = 1;
+        for (int i = 0; i < 160 && s_task != NULL; i++) {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        s_stop = 0;
+        if (s_task != NULL) return -1;
+    }
     if (mp_net_busy() || mp_wifi_running()) {
         s_state = 4;
         return -1;
