@@ -301,7 +301,7 @@ int mp_chess_link_start(uint8_t role)
     s_fd = -1;
     s_last_state = 0;
     TaskHandle_t h = NULL;
-    if (xTaskCreate(chess_task, "mp_chess", 6144, NULL, 4, &h) != pdPASS) {
+    if (xTaskCreate(chess_task, "mp_chess", 8192, NULL, 4, &h) != pdPASS) {
         s_state = 4;
         return -1;
     }

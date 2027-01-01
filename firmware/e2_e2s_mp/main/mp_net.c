@@ -132,7 +132,7 @@ static int parse_config(const char *buf, net_cfg_t *c)
             size_t klen = (size_t)(eq - p);
             const char *v = eq + 1;
             size_t vlen = len - klen - 1u;
-            char tmp[80];
+            static char tmp[80];
             size_t n = vlen < sizeof(tmp) - 1u ? vlen : sizeof(tmp) - 1u;
             memcpy(tmp, v, n);
             tmp[n] = '\0';
@@ -164,7 +164,7 @@ static int parse_config(const char *buf, net_cfg_t *c)
 
 static int cfg_load(void)
 {
-    char buf[257];
+    static char buf[257];
     FILE *f = fopen(NET_CFG_PATH, "rb");
     if (!f) return -1;
     size_t n = fread(buf, 1, sizeof(buf) - 1u, f);
@@ -176,11 +176,11 @@ static int cfg_load(void)
 int mp_net_save_config(const uint8_t *data, uint16_t len)
 {
     if (!data || len == 0u) return -1;
-    char buf[257];
+    static char buf[257];
+    static net_cfg_t tmp;
     size_t n = len < sizeof(buf) - 1u ? len : sizeof(buf) - 1u;
     memcpy(buf, data, n);
     buf[n] = '\0';
-    net_cfg_t tmp;
     if (parse_config(buf, &tmp) != 0) return -1;
 
     (void)mkdir("/sdcard/mp", 0775);
@@ -513,7 +513,7 @@ void mp_net_request_sync(bool force)
     memset(&s_res, 0, sizeof(s_res));
     s_state = 1;
     s_busy = 1;
-    if (xTaskCreate(net_task, "mp_net", 6144, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(net_task, "mp_net", 8192, NULL, 4, NULL) != pdPASS) {
         s_busy = 0;
         s_state = 4;
     }
@@ -545,7 +545,7 @@ void mp_net_poll(void)
         mp_app_net_set_time(r.local_unix);
     }
     if (r.weather_ok) {
-        char text[192];
+        static char text[192];
         snprintf(text, sizeof(text),
                  "%s · %s %d°C\n今日 %d~%d°C · %u月%u日 %02u:%02u 更新",
                  s_cfg.city[0] ? s_cfg.city : "当前位置",
