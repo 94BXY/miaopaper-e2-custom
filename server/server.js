@@ -117,7 +117,7 @@ function handleApi(req, res, url) {
     return readJson(req, (body) => {
       if (!body) return json(res, 400, { error: 'bad_json' });
       cleanup();
-      const game = body.game === 'gomoku' ? 'gomoku' : 'xiangqi';
+      const game = body.game === 'gomoku' ? 'gomoku' : (body.game === 'go' ? 'go' : 'xiangqi');
       const code = newCode();
       const room = {
         code, game, moves: [], seq: 0,
@@ -157,7 +157,7 @@ function handleApi(req, res, url) {
       const turn = (room.moves.length % 2 === 0) ? 'red' : 'black';
       if (role !== turn) return json(res, 409, { error: 'not_your_turn', turn });
       const from = Number(body.from), to = Number(body.to);
-      const max = room.game === 'gomoku' ? 225 : 90;
+      const max = room.game === 'gomoku' ? 225 : (room.game === 'go' ? 81 : 90);
       if (!Number.isInteger(from) || !Number.isInteger(to) ||
           from < 0 || to < 0 || from >= max || to >= max) {
         return json(res, 400, { error: 'bad_move' });
