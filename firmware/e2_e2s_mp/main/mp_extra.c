@@ -1572,8 +1572,8 @@ static void xq_diag(uint8_t *fb, int xa, int ya, int xb, int yb)
 
 static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
 {
-    ex_status(fb, st, "中国象棋");
     if (!ex.xq_started) {
+        ex_status(fb, st, "中国象棋");
         /* 模式选择页 */
         static const char *const k_mode_title[4] = {
             "本地双人", "WiFi 主机(红)", "WiFi 加入(黑)", "服务器联机"

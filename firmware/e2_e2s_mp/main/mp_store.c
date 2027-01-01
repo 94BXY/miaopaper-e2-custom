@@ -1301,7 +1301,7 @@ int mp_settings_load(void)
         mp_settings.read_dir =
             (buf[10] == MP_READ_DIR_PORTRAIT) ? MP_READ_DIR_PORTRAIT : MP_READ_DIR_LANDSCAPE;
         mp_settings.read_font_px =
-            (buf[11] == 10u || buf[11] == 12u || buf[11] == 14u || buf[11] == 16u)
+            (buf[11] == 10u || buf[11] == 12u || buf[11] == 14u)
                 ? buf[11]
                 : 14u;
         mp_settings.clock_style = buf[12] % MP_CLOCK_STYLE_COUNT;
