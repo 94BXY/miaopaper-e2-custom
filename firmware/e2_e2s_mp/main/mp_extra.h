@@ -18,7 +18,8 @@ typedef enum {
     MP_EX_SOKOBAN,        /* 推箱子 */
     MP_EX_GUESS,          /* 猜数字 */
     MP_EX_MINES,          /* 扫雷 */
-    MP_EX_GOMOKU,         /* 五子棋 */
+    MP_EX_GOMOKU,         /* 五子棋（15x15） */
+    MP_EX_XIANGQI,        /* 中国象棋（本地双人 / 联机） */
     MP_EX_ANSWER,         /* 答案之书 */
     MP_EX_LOTS,           /* 抽签 */
     MP_EX_COIN,           /* 掷硬币 */
@@ -29,6 +30,7 @@ typedef enum {
     MP_EX_DAILY,          /* 每日一句 */
     MP_EX_POEM,           /* 唐诗宋词 */
     MP_EX_TODAY,          /* 历史上的今天 */
+    MP_EX_WEATHER,        /* 今日天气（手机推送） */
     MP_EX_COUNT
 } mp_extra_app_t;
 
@@ -44,5 +46,11 @@ bool mp_extra_tick(uint32_t now_ms);
 /* 渲染当前扩展应用到 250x122 逻辑帧。 */
 void mp_extra_render(uint8_t *fb, const mp_ui_state_t *st);
 
-/* 当前是否在倒计时/秒表运行（用于阻止深睡）。 */
+/* 当前是否在倒计时/秒表/联机象棋对局中（用于阻止深睡）。 */
 bool mp_extra_busy(void);
+
+/* 联机象棋：应用远端（黑方）走子。返回 0 成功，1 非法/非对局，2 未在联机模式。 */
+int mp_extra_chess_remote(uint8_t from, uint8_t to);
+
+/* 今日天气：手机通过 BLE 0x7C 推送 UTF-8 文本并落盘；返回 0 成功，-1 失败。 */
+int mp_extra_weather_set(const uint8_t *data, uint16_t len);

@@ -20,6 +20,7 @@ idf_component_register(
          "mp_toc.c"
          "mp_custom.c"
          "mp_extra.c"
+         "mp_xiangqi.c"
          "mp_audio.c"
          "mp_tts.c"
          "mp_guard.c"

@@ -80,7 +80,8 @@
 <body>
 <header>
   <h1>喵喵机 E2 网页版客户端</h1>
-  <p>纯浏览器 Web Bluetooth 单文件工具：连接设备、读取信息 / 状态、同步时间，并支持 <b>自定义固件（MPP_E2S，0x50..0x54）</b> 与 <b>原厂固件（Paperang E2/E2S，A5 协议）</b> 蓝牙 OTA 刷机。</p>
+  <p>纯浏览器 Web Bluetooth 单文件工具：连接设备、读取信息 / 状态、自动同步时间与今日天气，并支持 <b>自定义固件（MPP_E2S，0x50..0x54）</b> 与 <b>原厂固件（Paperang E2/E2S，A5 协议）</b> 蓝牙 OTA 刷机。</p>
+  <p style="margin-top:6px"><a href="https://37t7qy3yhgzk7wk06dg.traesite.cn/" style="color:#8ab4f8">→ 打开联机象棋 / 联机五子棋</a></p>
 </header>
 
 <main>
@@ -107,6 +108,7 @@
       <button id="btnStatus" class="small" disabled>读取状态</button>
       <button id="btnSettings" class="small" disabled>读取设置</button>
       <button id="btnSyncTime" class="small" disabled>同步时间</button>
+      <button id="btnSyncWeather" class="small" disabled>同步天气</button>
     </div>
     <div id="deviceInfo" class="kv" style="margin-top:12px">
       <div class="k">状态</div><div class="v">连接后点击「读取信息」</div>
@@ -267,6 +269,7 @@ function updateUI() {
   $('btnStatus').disabled = !canQuery || mode !== 'reader';
   $('btnSettings').disabled = !canQuery || mode !== 'reader';
   $('btnSyncTime').disabled = !canQuery || mode !== 'reader';
+  $('btnSyncWeather').disabled = !canQuery || mode !== 'reader';
   $('btnFlash').disabled = !connected || !firmware || flashing || !mode;
   $('btnCancel').disabled = !flashing;
 
@@ -355,6 +358,7 @@ async function connectGatt() {
     await setupReader(mainSvc);
     log('已识别自定义固件（0x221F / 0x331F）', 'ok');
     try { await readerQueryInfo(true); } catch (e) { log('读取 OTA 信息失败：' + e.message, 'warn'); }
+    setTimeout(() => { autoSyncAfterConnect(); }, 200);
   } else {
     let a5Svc = null;
     try { a5Svc = await server.getPrimaryService(U.a5Svc); } catch (e) {}
@@ -606,6 +610,106 @@ async function readerSyncTime() {
   if ((chr.properties || {}).writeWithoutResponse) await chr.writeValueWithoutResponse(pkt);
   else await chr.writeValueWithResponse(pkt);
   log(`已同步时间：${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} 星期${week}`, 'ok');
+}
+
+/* ---- 今日天气（0x7C）与自动同步 ---- */
+function weatherCodeText(code) {
+  if (code === 0) return '晴';
+  if (code === 1 || code === 2) return '多云';
+  if (code === 3) return '阴';
+  if (code === 45 || code === 48) return '雾';
+  if (code >= 51 && code <= 57) return '毛毛雨';
+  if (code >= 61 && code <= 67) return '雨';
+  if (code >= 71 && code <= 77) return '雪';
+  if (code >= 80 && code <= 82) return '阵雨';
+  if (code >= 85 && code <= 86) return '阵雪';
+  if (code >= 95) return '雷雨';
+  return '未知';
+}
+
+async function getWeatherLoc() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('mp_weather_loc') || 'null');
+    if (saved && saved.lat != null && saved.ts && Date.now() - saved.ts < 30 * 24 * 3600 * 1000) {
+      return saved;
+    }
+  } catch (e) {}
+  try {
+    if (navigator.geolocation) {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject,
+          { timeout: 4000, maximumAge: 3600 * 1000 });
+      });
+      const lat = pos.coords.latitude, lon = pos.coords.longitude;
+      let city = '当前位置';
+      try {
+        const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`);
+        if (r.ok) {
+          const j = await r.json();
+          city = j.city || j.locality || j.principalSubdivision || city;
+        }
+      } catch (e) {}
+      const loc = { lat, lon, city, ts: Date.now() };
+      try { localStorage.setItem('mp_weather_loc', JSON.stringify(loc)); } catch (e) {}
+      return loc;
+    }
+  } catch (e) {}
+  return { lat: 39.9042, lon: 116.4074, city: '北京', ts: Date.now() };
+}
+
+async function fetchWeatherText() {
+  const loc = await getWeatherLoc();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}` +
+    '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1';
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('天气接口 HTTP ' + r.status);
+  const j = await r.json();
+  const cur = j.current || {};
+  const daily = j.daily || {};
+  if (cur.temperature_2m == null) throw new Error('天气数据为空');
+  const temp = Math.round(cur.temperature_2m);
+  const cond = weatherCodeText(cur.weather_code);
+  const tmax = Math.round(((daily.temperature_2m_max || [])[0]));
+  const tmin = Math.round(((daily.temperature_2m_min || [])[0]));
+  const now = new Date();
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const date = `${now.getMonth() + 1}月${now.getDate()}日`;
+  return `${loc.city} · ${cond} ${temp}°C\n今日 ${tmin}~${tmax}°C · ${date} ${hhmm} 更新`;
+}
+
+async function readerPushWeather(text) {
+  if (!reader) throw new Error('未连接');
+  const raw = new TextEncoder().encode(text);
+  if (raw.length > 180) throw new Error('天气文本过长');
+  clearReaderQueue();
+  const pkt = new Uint8Array(1 + raw.length);
+  pkt[0] = 0x7c;
+  pkt.set(raw, 1);
+  await readerWrite(pkt, true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7c, 4000, '同步天气');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备保存天气失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+}
+
+async function syncWeatherNow() {
+  const text = await fetchWeatherText();
+  await readerPushWeather(text);
+  log('已同步今日天气：' + text.replace(/\n/g, ' / '), 'ok');
+}
+
+async function autoSyncAfterConnect() {
+  if (!reader || mode !== 'reader') return;
+  try {
+    await readerSyncTime();
+  } catch (e) {
+    log('自动同步时间失败：' + (e.message || e), 'warn');
+  }
+  try {
+    await syncWeatherNow();
+  } catch (e) {
+    log('自动同步天气失败：' + (e.message || e), 'warn');
+  }
 }
 
 /* ---- 自定义固件 OTA 0x50..0x54 ---- */
@@ -1251,6 +1355,10 @@ $('btnSettings').addEventListener('click', async () => {
 
 $('btnSyncTime').addEventListener('click', async () => {
   try { await readerSyncTime(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnSyncWeather').addEventListener('click', async () => {
+  try { await syncWeatherNow(); } catch (e) { log(e.message || String(e), 'err'); }
 });
 
 $('fwFile').addEventListener('change', async (e) => {

@@ -3813,6 +3813,9 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
 
     case MP_SCREEN_TOOLBOX: {
         const int tb_total = 23;
+        static const uint8_t tb_map[] = {
+            0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+        };
         if (key == MP_KEY_LEFT) {
             mp_custom.toolbox_sel = (uint8_t)((mp_custom.toolbox_sel + tb_total - 1) % tb_total);
             page_commit();
@@ -3830,7 +3833,11 @@ static bool custom_key_dispatch(uint8_t key, uint8_t ev, uint32_t now)
                 mp_custom_calc_enter();
                 go_screen(MP_SCREEN_CALCULATOR, 0);
             } else {
-                mp_extra_enter((uint8_t)(s - 3u));
+                uint8_t app = (uint8_t)(s - 3u);
+                if (app < sizeof(tb_map) / sizeof(tb_map[0])) {
+                    app = tb_map[app];
+                }
+                mp_extra_enter(app);
                 go_screen(MP_SCREEN_EXTRA, 0);
             }
         } else if (key == MP_KEY_CANCEL) {
@@ -5701,6 +5708,21 @@ void mp_app_ble_req(const mp_ble_req_t *req)
     case MP_OP_WIFI_CTRL:
         mp_wifi_ble_ctrl(req);
         break;
+    case 0x7C: { /* 今日天气：手机推送 UTF-8 文本 */
+        int rc = mp_extra_weather_set(req->data, req->len);
+        reply_st(0x7C, rc == 0 ? MP_ST_OK : MP_ST_FAIL);
+        break;
+    }
+    case 0x7A: { /* 联机象棋：远端（黑方）走子 [from][to] */
+        uint8_t st = MP_ST_BAD_PARAM;
+        if (req->len >= 2u) {
+            int rc = mp_extra_chess_remote(req->data[0], req->data[1]);
+            st = (rc == 0) ? MP_ST_OK : (rc == 1 ? MP_ST_FAIL : MP_ST_BAD_PARAM);
+        }
+        uint8_t p[2] = {0x7A, st};
+        (void)mp_ble_notify(p, sizeof(p));
+        break;
+    }
     case 0x60:
     case 0x61:
     case 0x62:
