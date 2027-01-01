@@ -53,5 +53,8 @@ bool mp_tts_prepare(void);
 /* 开机早期（外设初始化前）预留合成任务栈；不碰模型/引擎。 */
 void mp_tts_early_init(void);
 
+/* 测速借 91 KB 工作区前调用：没在朗读就把 24 KB 音频环还回堆。 */
+void mp_tts_release_buffers(void);
+
 /* 朗读/音频链路诊断日志（追加写 /sdcard/mp/ttsdiag.txt，0x6B 可整份回读）。 */
 void mp_diag(const char *fmt, ...);

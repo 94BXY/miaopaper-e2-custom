@@ -75,10 +75,37 @@ static volatile bool s_eos_tail;        /* 尾句补合成中：完成后再置 
  * 停止/重播交错时会并发 fwrite/fclose，弄坏 stdio 状态甚至 FAT，表现为
  * “小说莫名其妙消失 / 读不到内置存储”。诊断只保留 mp_diag 文本日志。 */
 
-static int16_t s_ring[TTS_RING_SAMPLES];
+/* 音频环 24 KB 改成按需堆分配：原来放 BSS 常驻，导致内部堆只剩 121 KB，
+ * 91 KB 引擎工作区 + 蓝牙约 50 KB 凑不到一起。现在朗读开始才申请、停止即释放。 */
+static int16_t *s_ring;
 static volatile uint32_t s_ring_w;
 static volatile uint32_t s_ring_r;
 static portMUX_TYPE s_ring_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool ring_ensure(void)
+{
+    if (s_ring != NULL) {
+        return true;
+    }
+    s_ring = (int16_t *)heap_caps_malloc((size_t)TTS_RING_SAMPLES * sizeof(int16_t),
+                                         MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (s_ring == NULL) {
+        return false;
+    }
+    s_ring_w = 0;
+    s_ring_r = 0;
+    return true;
+}
+
+static void ring_free(void)
+{
+    if (s_ring != NULL) {
+        heap_caps_free(s_ring);
+        s_ring = NULL;
+    }
+    s_ring_w = 0;
+    s_ring_r = 0;
+}
 
 static SemaphoreHandle_t s_req_sem;
 static TaskHandle_t s_task;
@@ -96,6 +123,13 @@ static volatile uint32_t s_play_gen;    /* 播放代号：旧 pull 看到变化�
 static uint32_t s_pull_gen;
 static volatile uint32_t s_gap_cnt;     /* 播放中环被抽空的次数（诊断用） */
 static volatile uint32_t s_gap_ms;      /* 抽空累计毫秒 */
+
+void mp_tts_release_buffers(void)
+{
+    if (!s_speaking) {
+        ring_free();
+    }
+}
 
 /* pull 侧重采样状态（只有音频任务访问） */
 static int16_t s_a, s_b;
@@ -489,6 +523,10 @@ static int tts_sink(void *user, const int16_t *pcm, int samples)
         if (take > space) {
             take = space;
         }
+        if (s_ring == NULL) {
+            taskEXIT_CRITICAL(&s_ring_mux);
+            return 1;
+        }
         for (size_t k = 0; k < take; k++) {
             s_ring[(w + (uint32_t)k) % TTS_RING_SAMPLES] = pcm[i + (int)k];
         }
@@ -575,7 +613,7 @@ static bool ring_pop(int16_t *v)
     for (;;) {
         bool ok = false;
         taskENTER_CRITICAL(&s_ring_mux);
-        if (s_ring_r != s_ring_w) {
+        if (s_ring_r != s_ring_w && s_ring != NULL) {
             *v = s_ring[s_ring_r % TTS_RING_SAMPLES];
             s_ring_r++;
             ok = true;
@@ -698,6 +736,11 @@ bool mp_tts_prepare(void)
     }
     /* 朗读要用引擎工作区：请走还在等自动测速的 bench 任务，还回 12 KB 栈 */
     mp_ltvox_bench_suspend();
+    if (!ring_ensure()) {
+        snprintf(s_err, sizeof(s_err), "内存不足，无法朗读");
+        mp_diag("prepare FAIL ring alloc");
+        return false;
+    }
     return tts_task_create();
 }
 
@@ -850,6 +893,8 @@ void mp_tts_stop(void)
     taskEXIT_CRITICAL(&s_ring_mux);
     mp_diag("stop gap=%u/%ums", (unsigned)s_gap_cnt, (unsigned)s_gap_ms);
     mp_audio_stop();
+    /* 音频任务已停，合成代号也已作废：把 24 KB 音频环还回堆 */
+    ring_free();
 }
 
 bool mp_tts_is_speaking(void)

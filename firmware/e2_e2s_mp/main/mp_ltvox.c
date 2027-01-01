@@ -1038,6 +1038,9 @@ static void bench_once(void)
     uint8_t *arena = s_arena;
     stage("arena");
     if (!arena) {
+        /* 先把朗读音频环（24 KB）等可回收缓冲还回堆，再借 91 KB 连续工作区 */
+        void mp_tts_release_buffers(void);
+        mp_tts_release_buffers();
         arena = (uint8_t *)heap_caps_aligned_alloc(16, s_arena_bytes, CAPS_INT);
         if (arena && (uint32_t)heap_caps_get_free_size(CAPS_INT) < LTVOX_MIN_HEAP_KEEP) {
             /* 借走之后余量不足：继续测速会把 FatFs/蓝牙/SD 的堆吃干，

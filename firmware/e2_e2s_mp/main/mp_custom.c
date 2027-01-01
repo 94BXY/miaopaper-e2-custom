@@ -31,9 +31,9 @@
 #define MP_ST_SD_WRITE 0xFCu
 #endif
 
-/* 上传写缓冲固定 8 KiB 放 BSS（与 OTA 的静态缓冲同一思路）：
- * 不再依赖运行时 malloc，避免 TTS 工作区把堆压紧后 0x65 被误拒。 */
-static uint8_t s_up_buf[8192];
+/* 上传写缓冲 8 KiB 改成按需堆分配：原来常驻 BSS 会压掉内部堆，
+ * 导致测速借不到连续 91 KB 工作区。上传开始时申请，结束/取消即释放。 */
+static uint8_t *s_up_buf;
 
 /* 通用 SD 媒体上传会话（BLE 0x65..0x67 与 WiFi HTTP 共用）。
  * 同一时刻只允许一个会话：上层（mp_app）用 uploading 标志互斥。 */
@@ -57,6 +57,10 @@ static void up_diag(const char *stage, uint8_t st, uint32_t total, uint32_t writ
 int mp_custom_up_begin(uint8_t dir_id, uint32_t total, const char *name)
 {
     if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
+    if (s_up_buf == NULL) {
+        s_up_buf = (uint8_t *)heap_caps_malloc(8192, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (s_up_buf == NULL) return UP_ST_BUSY;
+    }
     s_up_buf_len = 0;
     s_up_written = 0;
     s_up_last_ack = 0;
@@ -98,7 +102,7 @@ int mp_custom_up_begin(uint8_t dir_id, uint32_t total, const char *name)
 /* 追加一段数据（8 KiB 缓冲攒批落盘）。返回 UP_ST_*。 */
 int mp_custom_up_write(const uint8_t *data, size_t len)
 {
-    if (!s_up_fp) return UP_ST_BUSY;
+    if (!s_up_fp || !s_up_buf) return UP_ST_BUSY;
     if (!data || len == 0) return UP_ST_OK;
     if (s_up_buf_len + len > 8192u) {
         if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
@@ -140,6 +144,7 @@ int mp_custom_up_end(uint32_t *written)
             up_diag("end_rename", end_st, s_up_total, s_up_written);
         }
     }
+    if (s_up_buf) { heap_caps_free(s_up_buf); s_up_buf = NULL; }
     if (written) *written = s_up_written;
     mp_custom_rescan_media();
     if (end_st == UP_ST_OK) up_diag("end_ok", UP_ST_OK, s_up_total, s_up_written);
@@ -151,6 +156,7 @@ void mp_custom_up_abort(void)
 {
     if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
     s_up_buf_len = 0;
+    if (s_up_buf) { heap_caps_free(s_up_buf); s_up_buf = NULL; }
     if (s_up_tmp[0] != '\0') (void)remove(s_up_tmp);
 }
 
