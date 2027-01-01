@@ -59,6 +59,8 @@
   .kv .v { font-family: var(--mono); word-break: break-all; }
   input[type="file"] { width: 100%; padding: 10px; border: 1px dashed var(--line); border-radius: 8px;
     background: var(--card2); color: var(--text); font-size: 12.5px; }
+  select#fwPreset { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card2); color: var(--text); font-size: 12.5px; }
   input[type="text"], input[type="password"] { flex: 1 1 160px; min-width: 0; padding: 9px 10px;
     border: 1px solid var(--line); border-radius: 8px; background: var(--card2); color: var(--text); font-size: 12.5px; }
   .progress { height: 10px; border-radius: 999px; background: var(--card2); overflow: hidden; margin: 14px 0 8px; border: 1px solid var(--line); }
@@ -139,8 +141,15 @@
   <section class="card" id="flashCard">
     <h2><span class="dot"></span>固件刷机（OTA）</h2>
     <div class="stack">
+      <select id="fwPreset">
+        <option value="">— 直接选择内置稳定固件版本 —</option>
+        <option value="fw/miaopaper_e2_e2s_1.6.11.bin">1.6.11-custom（推荐 · WiFi直连象棋 · 自动对时/天气 · 卡死修复）</option>
+        <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
+        <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
+      </select>
+      <div class="hint" style="margin-top:4px">也可以手动选择本地固件文件：</div>
       <input type="file" id="fwFile" accept=".bin">
-      <div id="fwInfo" class="filebox hint">尚未选择固件。请选择 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。</div>
+      <div id="fwInfo" class="filebox hint">尚未选择固件。请选择内置版本，或选择本地 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。</div>
       <div class="hint" id="modeHint">连接后自动识别固件类型：自定义固件走 0x50..0x54 原地自更新；原厂固件走 A5 刷入。</div>
       <div class="progress"><div id="bar"></div></div>
       <div id="stageText">等待开始</div>
@@ -298,6 +307,8 @@ function updateUI() {
   $('wifiPill').className = 'pill ' + (mode === 'reader' && connected ? 'ok' : '');
   $('btnFlash').disabled = !connected || !firmware || flashing || !mode;
   $('btnCancel').disabled = !flashing;
+  $('fwPreset').disabled = flashing;
+  $('fwFile').disabled = flashing;
 
   $('modeHint').textContent = mode === 'reader'
     ? '已识别自定义固件：将使用 0x50..0x54 原地自更新，只覆写当前第三方槽。'
@@ -1434,22 +1445,49 @@ $('btnWifiSave').addEventListener('click', async () => {
   try { await readerPushWifiConfig(); } catch (e) { log(e.message || String(e), 'err'); }
 });
 
-$('fwFile').addEventListener('change', async (e) => {
-  const f = e.target.files && e.target.files[0];
+async function setFirmwareFromBuffer(name, arrayBuffer, note) {
   firmware = null;
   renderFwInfo();
-  if (!f) return;
   try {
-    if (f.size > 4 * 1024 * 1024) throw new Error('文件过大（上限 4 MB）');
-    const buf = new Uint8Array(await f.arrayBuffer());
+    const buf = new Uint8Array(arrayBuffer);
+    if (buf.length > 4 * 1024 * 1024) throw new Error('文件过大（上限 4 MB）');
     if (buf[0] !== 0xe9) throw new Error('不是 ESP32 app 镜像（首字节不是 0xE9）');
     const desc = parseEspImage(buf) || {};
     const sha = await sha256Bytes(buf);
-    firmware = { name: f.name, bytes: buf, sha, desc };
+    firmware = { name, bytes: buf, sha, desc };
     renderFwInfo();
-    log(`已加载固件：${f.name} ${buf.length} B，版本 ${desc.version || '?'}，工程 ${desc.project || '?'}`, 'ok');
+    log(`已加载固件：${name} ${buf.length} B，版本 ${desc.version || '?'}，工程 ${desc.project || '?'}${note ? '（' + note + '）' : ''}`, 'ok');
   } catch (err) {
     log('加载固件失败：' + (err.message || err), 'err');
+    firmware = null;
+    renderFwInfo();
+  }
+}
+
+$('fwFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  $('fwPreset').value = '';
+  firmware = null;
+  renderFwInfo();
+  if (!f) return;
+  await setFirmwareFromBuffer(f.name, await f.arrayBuffer());
+});
+
+$('fwPreset').addEventListener('change', async (e) => {
+  const url = e.target.value;
+  if (!url) return;
+  if (flashing) { e.target.value = ''; return; }
+  $('fwFile').value = '';
+  firmware = null;
+  renderFwInfo();
+  $('fwInfo').textContent = '正在下载内置固件…';
+  try {
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const ab = await resp.arrayBuffer();
+    await setFirmwareFromBuffer(url.split('/').pop(), ab, '内置稳定固件');
+  } catch (err) {
+    log('下载内置固件失败：' + (err.message || err), 'err');
     firmware = null;
     renderFwInfo();
   }
