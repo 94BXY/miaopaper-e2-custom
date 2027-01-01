@@ -25,6 +25,7 @@
 #include "mp_store.h"
 #include "mp_xiangqi.h"
 #include "mp_net.h"
+#include "mp_chess_net.h"
 #include "rc_common.h"
 
 #ifdef ESP_PLATFORM
@@ -69,6 +70,7 @@ typedef struct {
     uint8_t xq_started;   /* 0=模式选择页 1=对局中 */
     uint8_t xq_dirty;     /* 远端走子后置 1，由 tick 触发重绘 */
     uint8_t xq_side_pref; /* 联机本机执子方预设：0/1=红 2=黑 */
+    uint8_t xq_wifi;      /* 0=未启用 1=WiFi主机(红) 2=WiFi加入(黑) */
 
     /* 猜数字 */
     uint8_t gnum, guess, tries;
@@ -597,8 +599,14 @@ static const char *const k_today[] = {
 /* ================================================================== *
  * 进入与按键
  * ================================================================== */
+void mp_extra_exit(void)
+{
+    mp_chess_link_stop();
+}
+
 void mp_extra_enter(uint8_t app_id)
 {
+    mp_chess_link_stop();
     memset(&ex, 0, sizeof(ex));
     ex.app = app_id % MP_EX_COUNT;
     ex.seed = rc_now_ms() | 1u;
@@ -640,6 +648,7 @@ void mp_extra_enter(uint8_t app_id)
         ex.xq_started = 0;
         ex.xq_dirty = 0;
         ex.xq_side_pref = 1;
+        ex.xq_wifi = 0;
         xq_reset(&ex.xq, 0);
         break;
     case MP_EX_WEATHER:
@@ -790,34 +799,52 @@ void mp_extra_key(uint8_t key, bool is_long)
         break;
     case MP_EX_XIANGQI:
         if (!ex.xq_started) {
-            if (key == KEY_PREV || key == KEY_NEXT || key == KEY_MENU) {
-                ex.sub = (uint8_t)(ex.sub ? 0u : 1u);
+            if (key == KEY_PREV) {
+                ex.sub = (uint8_t)((ex.sub + 2u) % 3u);
+            } else if (key == KEY_NEXT || key == KEY_MENU) {
+                ex.sub = (uint8_t)((ex.sub + 1u) % 3u);
             } else if (key == KEY_OK) {
-                xq_reset(&ex.xq, ex.sub ? 1u : 0u);
-                if (ex.sub) {
-                    ex.xq.side = (ex.xq_side_pref == 2u) ? 2u : 1u;
+                if (ex.sub == 0u) {
+                    ex.xq_wifi = 0;
+                    xq_reset(&ex.xq, 0);
+                } else {
+                    ex.xq_wifi = ex.sub;         /* 1=主机(红) 2=加入(黑) */
+                    xq_reset(&ex.xq, 1u);
+                    ex.xq.side = (ex.sub == 1u) ? 1u : 2u;
                     if (ex.xq.side == 2u) {
                         ex.xq.cx = 4;
                         ex.xq.cy = 2;
                     }
+                    (void)mp_chess_link_start((ex.sub == 1u) ? 0u : 1u);
                 }
                 ex.xq_started = 1;
+                ex.xq_dirty = 1;
             }
             break;
         }
         if (key == KEY_FUNC && is_long) {
+            mp_chess_link_stop();
             ex.xq_started = 0;
             ex.sub = 0;
+            ex.xq_wifi = 0;
             break;
         }
         if (ex.xq.done) {
             if (key == KEY_OK) {
-                uint8_t m = ex.xq.mode;
-                xq_reset(&ex.xq, m);
+                if (ex.xq.mode == 1u && ex.xq_wifi) {
+                    mp_extra_chess_reset_online();
+                    (void)mp_chess_link_send_reset();
+                } else {
+                    uint8_t m = ex.xq.mode;
+                    xq_reset(&ex.xq, m);
+                }
             }
             break;
         }
         bool my_turn = (ex.xq.mode != 1u) || (ex.xq.turn == ex.xq.side);
+        if (ex.xq.mode == 1u && ex.xq_wifi && mp_chess_link_state() != 3u) {
+            my_turn = false;
+        }
         bool flip = (ex.xq.mode == 1u) && (ex.xq.side == 2u);
         if (key == KEY_PREV) {
             ex.xq.cx = (uint8_t)((ex.xq.cx + (flip ? 1 : XQ_W - 1)) % XQ_W);
@@ -848,11 +875,16 @@ void mp_extra_key(uint8_t key, bool is_long)
                 if (xq_apply_move(&ex.xq, fx, fy, tx, ty) == 0) {
                     ex.xq.sel = 0;
                     if (ex.xq.mode == 1u && mover == ex.xq.side) {
+                        uint8_t from_i = (uint8_t)(fy * XQ_W + fx);
+                        uint8_t to_i = (uint8_t)(ty * XQ_W + tx);
+                        if (ex.xq_wifi) {
+                            (void)mp_chess_link_send_move(from_i, to_i);
+                        } else {
 #ifdef ESP_PLATFORM
-                        uint8_t p[3] = {0x7B, (uint8_t)(fy * XQ_W + fx),
-                                        (uint8_t)(ty * XQ_W + tx)};
-                        (void)mp_ble_notify(p, sizeof(p));
+                            uint8_t p[3] = {0x7B, from_i, to_i};
+                            (void)mp_ble_notify(p, sizeof(p));
 #endif
+                        }
                     }
                 }
             }
@@ -939,13 +971,13 @@ bool mp_extra_busy(void)
     if (ex.run && (ex.app == MP_EX_COUNTDOWN || ex.app == MP_EX_STOPWATCH)) {
         return true;
     }
-    if (ex.app == MP_EX_XIANGQI && ex.xq_started && ex.xq.mode == 1u && !ex.xq.done) {
-        return true;                 /* 联机对局期间保持唤醒，避免掉线 */
+    if (ex.app == MP_EX_XIANGQI && ex.xq_started && ex.xq.mode == 1u) {
+        return true;                 /* 联机对局期间保持唤醒，避免 WiFi 掉线 */
     }
     return false;
 }
 
-int mp_extra_chess_remote(uint8_t from, uint8_t to)
+static int chess_remote_apply(uint8_t from, uint8_t to)
 {
     if (ex.app != MP_EX_XIANGQI || !ex.xq_started || ex.xq.mode != 1u) {
         return 2;
@@ -964,6 +996,34 @@ int mp_extra_chess_remote(uint8_t from, uint8_t to)
     return 0;
 }
 
+int mp_extra_chess_remote(uint8_t from, uint8_t to)
+{
+    if (ex.xq_wifi != 0u) {
+        return 1;                    /* WiFi 直连对局只接受设备通道走子 */
+    }
+    return chess_remote_apply(from, to);
+}
+
+int mp_extra_chess_remote_net(uint8_t from, uint8_t to)
+{
+    return chess_remote_apply(from, to);
+}
+
+void mp_extra_chess_reset_online(void)
+{
+    if (ex.app != MP_EX_XIANGQI || !ex.xq_started || ex.xq.mode != 1u) {
+        return;
+    }
+    uint8_t side = ex.xq.side;
+    xq_reset(&ex.xq, 1u);
+    ex.xq.side = side;
+    if (side == 2u) {
+        ex.xq.cx = 4;
+        ex.xq.cy = 2;
+    }
+    ex.xq_dirty = 1;
+}
+
 int mp_extra_chess_set_side(uint8_t side)
 {
     if (side != 1u && side != 2u) {
@@ -971,6 +1031,9 @@ int mp_extra_chess_set_side(uint8_t side)
     }
     if (ex.app != MP_EX_XIANGQI) {
         return 2;
+    }
+    if (ex.xq_wifi != 0u) {
+        return 2;                    /* WiFi 直连由主机/加入决定执子方 */
     }
     ex.xq_side_pref = side;
     if (!ex.xq_started || ex.xq.mode != 1u) {
@@ -1262,19 +1325,23 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     ex_status(fb, st, "中国象棋");
     if (!ex.xq_started) {
         /* 模式选择页 */
-        for (int i = 0; i < 2; i++) {
-            int y = 28 + i * 28;
+        static const char *const k_mode_title[3] = {
+            "本地双人", "WiFi 主机(红)", "WiFi 加入(黑)"
+        };
+        static const char *const k_mode_sub[3] = {
+            "同机轮流", "开热点等对方", "连主机热点"
+        };
+        for (int i = 0; i < 3; i++) {
+            int y = 18 + i * 26;
             bool sel = (ex.sub == (uint8_t)i);
             if (sel) {
-                gfx_rect(fb, 12, y, 226, 22, 1);
+                gfx_rect(fb, 12, y, 226, 20, 1);
             } else {
-                gfx_frame(fb, 12, y, 226, 22, 1);
+                gfx_frame(fb, 12, y, 226, 20, 1);
             }
             int fg = sel ? 0 : 1;
-            mp_utf8_draw_px(fb, 22, y + 4, i == 0 ? "本地双人" : "联机对战", 16, 100, fg);
-            mp_utf8_draw_px(fb, 130, y + 6,
-                            i == 0 ? "同机轮流走棋" : "手机桥接 · 自动定边",
-                            10, 110, fg);
+            mp_utf8_draw_px(fb, 20, y + 4, k_mode_title[i], 12, 100, fg);
+            mp_utf8_draw_px(fb, 142, y + 5, k_mode_sub[i], 10, 92, fg);
         }
         ex_hint(fb, "[◀▶]选择 [○]开始 长按[×]退出");
         return;
@@ -1349,13 +1416,17 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
                                                : k_xq_black[xq_type(v) & 7];
             mp_utf8_draw_px(fb, rx, 36, nm, 10, 140, 1);
         }
-        mp_utf8_draw_px(fb, rx, 50,
-                        ex.xq.mode ? (ex.xq.side == 1u ? "联机 红方" : "联机 黑方")
-                                   : "本地双人",
-                        10, 140, 1);
+        const char *line3;
+        if (ex.xq.mode) {
+            line3 = ex.xq_wifi ? mp_chess_link_status_text()
+                               : (ex.xq.side == 1u ? "联机 红方" : "联机 黑方");
+        } else {
+            line3 = "本地双人";
+        }
+        mp_utf8_draw_px(fb, rx, 50, line3, 10, 140, 1);
         mp_utf8_draw_px(fb, rx, 66, "[○]选/走", 10, 140, 1);
         mp_utf8_draw_px(fb, rx, 80, "[▭]下 [×]上", 10, 140, 1);
-        mp_utf8_draw_px(fb, rx, 94, "长按[▭]重开", 10, 140, 1);
+        mp_utf8_draw_px(fb, rx, 94, "长按[▭]返回", 10, 140, 1);
         mp_utf8_draw_px(fb, rx, 108, "长按[×]退出", 10, 140, 1);
     }
 }

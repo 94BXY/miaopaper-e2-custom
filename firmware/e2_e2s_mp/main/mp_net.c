@@ -22,6 +22,7 @@
 #include "lwip/sockets.h"
 
 #include "mp_app.h"
+#include "mp_chess_net.h"
 #include "mp_extra.h"
 #include "mp_ltvox.h"
 #include "mp_wifi.h"
@@ -499,7 +500,7 @@ void mp_net_request_sync(bool force)
     if (!force && s_last_req_ms != 0u && (uint32_t)(now - s_last_req_ms) < 60000u) {
         return;
     }
-    if (mp_wifi_running()) {
+    if (mp_wifi_running() || mp_chess_link_busy()) {
         s_pending = 1;
         return;
     }
@@ -527,7 +528,7 @@ void mp_net_tick(uint32_t now_ms)
         s_boot_sync_done = 1;
         mp_net_request_sync(false);       /* 开机后自动联网更新一次 */
     }
-    if (s_pending && !s_busy && !mp_wifi_running()) {
+    if (s_pending && !s_busy && !mp_wifi_running() && !mp_chess_link_busy()) {
         s_pending = 0;
         mp_net_request_sync(true);
     }

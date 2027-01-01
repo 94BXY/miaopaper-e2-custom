@@ -52,6 +52,15 @@ bool mp_extra_busy(void);
 /* 联机象棋：应用远端（对方）走子。返回 0 成功，1 非法/非对局，2 未在联机模式。 */
 int mp_extra_chess_remote(uint8_t from, uint8_t to);
 
+/* 同上，供设备 WiFi 直连通道调用（不受手机桥接模式限制）。 */
+int mp_extra_chess_remote_net(uint8_t from, uint8_t to);
+
+/* WiFi 直连对局重开（保持执子方，重置棋盘）。 */
+void mp_extra_chess_reset_online(void);
+
+/* 退出扩展应用时清理（关闭 WiFi 直连通道）。 */
+void mp_extra_exit(void);
+
 /* 联机象棋：设置本机执子方（1=红 2=黑）并重置棋局。返回 0 成功，1 参数错误，2 未在联机模式。 */
 int mp_extra_chess_set_side(uint8_t side);
 

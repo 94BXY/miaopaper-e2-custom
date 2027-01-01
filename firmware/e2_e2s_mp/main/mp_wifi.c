@@ -31,6 +31,7 @@
 
 #include "mp_app.h"
 #include "mp_ble.h"
+#include "mp_chess_net.h"
 #include "mp_store.h"
 #include "mp_ltvox.h"
 #include "rc_common.h"
@@ -504,6 +505,9 @@ int mp_wifi_start(void)
 {
     if (s_running) {
         return 0;
+    }
+    if (mp_chess_link_busy()) {
+        return -1;
     }
     if (s_job_q == NULL) {
         s_job_q = xQueueCreate(8, sizeof(uint8_t));

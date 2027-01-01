@@ -64,6 +64,7 @@
 #include "mp_ui.h"
 #include "mp_wifi.h"
 #include "mp_net.h"
+#include "mp_chess_net.h"
 #include "power.h"
 #include "rc_common.h"
 #include "reader_cfg.h"
@@ -1700,6 +1701,9 @@ static void go_screen(uint8_t screen, uint8_t force_full)
         if (screen != MP_SCREEN_LOCK && screen != MP_SCREEN_BOOK_INFO) {
             tts_stop_all();       /* 进锁屏/书籍菜单保留朗读，其余离开阅读一律停 */
         }
+    }
+    if (prev_screen == MP_SCREEN_EXTRA && screen != MP_SCREEN_EXTRA) {
+        mp_extra_exit();          /* 离开扩展应用时关闭 WiFi 直连等后台通道 */
     }
     mp_app_state.pending_ok = 0;      /* 任何切屏都取消待发的 OK 单击（§2.3） */
     mp_app_state.charge_popup = 0;
@@ -6747,6 +6751,7 @@ void mp_app_run(void)
         /* 0) 执行 WiFi HTTP 任务投递过来的 SD 写入作业（保持 mp_store 单任务访问）。 */
         mp_wifi_poll();
         mp_net_poll();
+        mp_chess_link_poll();
 
         /* 1) 先抽干 BLE 队列（§7.4 的流控：上传期间不重绘）。 */
         while (mp_ble_req_get(&r, 0)) {
