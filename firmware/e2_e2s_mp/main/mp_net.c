@@ -326,8 +326,8 @@ static int parse_weather(const char *body, int16_t *temp, int16_t *tmax,
     return 0;
 }
 
-static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
-                        int16_t *tmin, int16_t *code)
+static int http_weather_once(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
+                             int16_t *tmin, int16_t *code)
 {
     char *s_http = (char *)malloc(NET_HTTP_BUF);
     if (!s_http) return -1;
@@ -355,7 +355,7 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
         FD_ZERO(&wfds);
         FD_SET(fd, &wfds);
         struct timeval tv;
-        tv.tv_sec = 6;
+        tv.tv_sec = 10;
         tv.tv_usec = 0;
         if (select(fd + 1, NULL, &wfds, NULL, &tv) > 0) {
             int soerr = 0;
@@ -401,7 +401,7 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
         FD_ZERO(&rfds);
         FD_SET(fd, &rfds);
         struct timeval tv;
-        tv.tv_sec = 6;
+        tv.tv_sec = 10;
         tv.tv_usec = 0;
         int sr = select(fd + 1, &rfds, NULL, NULL, &tv);
         if (sr <= 0) break;
@@ -418,6 +418,38 @@ static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
     }
     free(s_http);
     return wrc;
+}
+
+/* 天气失败自动重试一次：路由器 DNS 偶发慢时第一次会超时。 */
+static int http_weather(const net_cfg_t *c, int16_t *temp, int16_t *tmax,
+                        int16_t *tmin, int16_t *code)
+{
+    int rc = http_weather_once(c, temp, tmax, tmin, code);
+    if (rc != 0) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        rc = http_weather_once(c, temp, tmax, tmin, code);
+    }
+    return rc;
+}
+
+/* 上次成功连接的信道：存下来给快速扫描做起点，避免每次从信道 1 全扫一遍。 */
+static int saved_channel_load(void)
+{
+    FILE *f = fopen("/sdcard/mp/wifi_ch.txt", "rb");
+    if (!f) return 0;
+    int ch = 0;
+    if (fscanf(f, "%d", &ch) != 1) ch = 0;
+    fclose(f);
+    return (ch >= 1 && ch <= 13) ? ch : 0;
+}
+
+static void saved_channel_store(int ch)
+{
+    if (ch < 1 || ch > 13) return;
+    FILE *f = fopen("/sdcard/mp/wifi_ch.txt", "wb");
+    if (!f) return;
+    fprintf(f, "%d", ch);
+    fclose(f);
 }
 
 static void net_task(void *arg)
@@ -463,6 +495,13 @@ static void net_task(void *arg)
     wc.sta.threshold.authmode = pl ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
     wc.sta.pmf_cfg.required = false;
+    /* 直接连已保存的 SSID：用上次成功信道作为快速扫描起点，不再从信道 1 全扫 */
+    wc.sta.scan_method = WIFI_FAST_SCAN;
+    wc.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
+    int hint_ch = saved_channel_load();
+    if (hint_ch > 0) {
+        wc.sta.channel = (uint8_t)hint_ch;
+    }
 
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
         esp_wifi_set_config(WIFI_IF_STA, &wc) != ESP_OK) {
@@ -478,11 +517,19 @@ static void net_task(void *arg)
     if (esp_wifi_start() != ESP_OK) goto cleanup;
     wifi_started = true;
     EventBits_t bits = xEventGroupWaitBits(s_ev, 3u, pdFALSE, pdFALSE,
-                                           pdMS_TO_TICKS(20000));
+                                           pdMS_TO_TICKS(10000));
     if ((bits & 1u) == 0u) {
         fail_reason = (int16_t)s_disc_reason;
         wifi_fail = true;
         goto cleanup;
+    }
+    /* 记下成功信道，下次连接直接从该信道起扫 */
+    {
+        uint8_t ch = 0;
+        wifi_second_chan_t sec = WIFI_SECOND_CHAN_NONE;
+        if (esp_wifi_get_channel(&ch, &sec) == ESP_OK) {
+            saved_channel_store((int)ch);
+        }
     }
 
     s_state = 2;
