@@ -22,6 +22,7 @@
 #include "lwip/sockets.h"
 
 #include "mp_app.h"
+#include "mp_ble.h"
 #include "mp_chess_net.h"
 #include "mp_extra.h"
 #include "mp_ltvox.h"
@@ -66,6 +67,9 @@ static uint32_t s_boot_ms;
 
 static EventGroupHandle_t s_ev;
 static volatile int s_disconn;
+static volatile int s_disc_reason;
+static volatile uint8_t s_launch;
+static uint32_t s_launch_ms;
 
 static const char *net_status_text(void)
 {
@@ -76,6 +80,9 @@ static const char *net_status_text(void)
     case 4: return "联网失败，请检查 WiFi 配置";
     case 5: return "时间已同步 · 天气获取失败";
     case 6: return "天气已更新 · 时间同步失败";
+    case 7: return "WiFi 密码错误，请重新填写";
+    case 8: return "未找到 WiFi（仅支持 2.4GHz）";
+    case 9: return "内存不足，联网初始化失败";
     case 0: return "未配置 WiFi（网页客户端设置）";
     default: return "";
     }
@@ -88,7 +95,7 @@ const char *mp_net_status_text(void)
 
 bool mp_net_busy(void)
 {
-    return s_busy || s_pending;
+    return s_busy || s_pending || s_launch;
 }
 
 /* ------------------------------------------------------------------ *
@@ -97,7 +104,8 @@ bool mp_net_busy(void)
 static void utf8_trim(char *s)
 {
     size_t n = strlen(s);
-    while (n > 0u && (((unsigned char)s[n - 1] & 0xC0u) == 0x80u)) {
+    while (n > 0u && (s[n - 1] == ' ' || s[n - 1] == '\t' ||
+                      s[n - 1] == '\r' || s[n - 1] == '\n')) {
         s[--n] = '\0';
     }
 }
@@ -223,6 +231,9 @@ static void net_ev(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         (void)esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *d =
+            (const wifi_event_sta_disconnected_t *)data;
+        if (d) s_disc_reason = d->reason;
         s_disconn++;
         if (s_disconn <= 3) {
             (void)esp_wifi_connect();
@@ -418,6 +429,8 @@ static void net_task(void *arg)
     esp_netif_t *sta = NULL;
     bool time_ok = false;
     bool wx_ok = false;
+    int16_t fail_reason = 0;
+    bool wifi_fail = false;
     uint32_t utc = 0;
     int16_t temp = 0, tmax = 0, tmin = 0, code = 0;
 
@@ -438,6 +451,7 @@ static void net_task(void *arg)
     }
     wifi_inited = true;
 
+    (void)esp_wifi_set_country_code("CN", true);   /* 允许 1..13 信道 */
     wifi_config_t wc;
     memset(&wc, 0, sizeof(wc));
     size_t sl = strlen(cfg.ssid);
@@ -446,7 +460,7 @@ static void net_task(void *arg)
     size_t pl = strlen(cfg.pass);
     if (pl > 64u) pl = 64u;
     memcpy(wc.sta.password, cfg.pass, pl);
-    wc.sta.threshold.authmode = pl ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    wc.sta.threshold.authmode = pl ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     wc.sta.pmf_cfg.capable = true;
     wc.sta.pmf_cfg.required = false;
 
@@ -458,13 +472,18 @@ static void net_task(void *arg)
     s_ev = xEventGroupCreate();
     if (!s_ev) goto cleanup;
     s_disconn = 0;
+    s_disc_reason = 0;
     (void)esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, net_ev, NULL);
     (void)esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, net_ev, NULL);
     if (esp_wifi_start() != ESP_OK) goto cleanup;
     wifi_started = true;
     EventBits_t bits = xEventGroupWaitBits(s_ev, 3u, pdFALSE, pdFALSE,
-                                           pdMS_TO_TICKS(15000));
-    if ((bits & 1u) == 0u) goto cleanup;
+                                           pdMS_TO_TICKS(20000));
+    if ((bits & 1u) == 0u) {
+        fail_reason = (int16_t)s_disc_reason;
+        wifi_fail = true;
+        goto cleanup;
+    }
 
     s_state = 2;
     if (ntp_query("ntp.aliyun.com", &utc) == 0 || ntp_query("pool.ntp.org", &utc) == 0) {
@@ -506,7 +525,12 @@ done:
     if (time_ok && wx_ok) s_state = 3;
     else if (time_ok) s_state = 5;
     else if (wx_ok) s_state = 6;
-    else s_state = 4;
+    else if (wifi_fail) {
+        /* 2/15/204=密码或握手失败；201=找不到 AP（5GHz 或信号弱） */
+        if (fail_reason == 201) s_state = 8;
+        else if (fail_reason == 2 || fail_reason == 15 || fail_reason == 204) s_state = 7;
+        else s_state = 4;
+    } else s_state = 4;
     ESP_LOGI(TAG, "sync done: time=%d weather=%d temp=%d code=%d state=%u",
              (int)time_ok, (int)wx_ok, (int)temp, (int)code, (unsigned)s_state);
     s_result_ready = 1;
@@ -539,11 +563,8 @@ void mp_net_request_sync(bool force)
     s_result_ready = 0;
     memset(&s_res, 0, sizeof(s_res));
     s_state = 1;
-    s_busy = 1;
-    if (xTaskCreate(net_task, "mp_net", 8192, NULL, 4, NULL) != pdPASS) {
-        s_busy = 0;
-        s_state = 4;
-    }
+    s_launch = 1;
+    s_launch_ms = now;
 }
 
 void mp_net_tick(uint32_t now_ms)
@@ -559,9 +580,26 @@ void mp_net_tick(uint32_t now_ms)
         s_boot_sync_done = 1;
         mp_net_request_sync(false);       /* 解锁后自动联网更新一次 */
     }
-    if (s_pending && !s_busy && !mp_wifi_running() && !mp_chess_link_busy()) {
+    if (s_pending && !s_busy && !s_launch &&
+        !mp_wifi_running() && !mp_chess_link_busy()) {
         s_pending = 0;
         mp_net_request_sync(true);
+    }
+    if (s_launch && !s_busy && !mp_wifi_running() && !mp_chess_link_busy()) {
+        if ((uint32_t)(now_ms - s_launch_ms) < 300u) {
+            return;                        /* 等 0x7D 应答发完再动蓝牙 */
+        }
+        s_launch = 0;
+        /* 释放 BLE 协议栈（约 60 KB）给 WiFi 连接使用，同步完成后看门狗会自动重开蓝牙。 */
+        if (mp_ble_running()) {
+            mp_ble_stop();
+        }
+        if (xTaskCreate(net_task, "mp_net", 8192, NULL, 4, NULL) != pdPASS) {
+            s_busy = 0;
+            s_state = 9;
+        } else {
+            s_busy = 1;
+        }
     }
 }
 
@@ -590,6 +628,7 @@ int mp_net_scan_ssids(char *out, size_t cap)
         if (e != ESP_OK) goto done;
     }
     wifi_inited = true;
+    (void)esp_wifi_set_country_code("CN", true);
     if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
         esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
         esp_wifi_start() != ESP_OK) {
@@ -686,6 +725,6 @@ void mp_net_poll(void)
                  (unsigned)mp_app_state.month, (unsigned)mp_app_state.day,
                  (unsigned)mp_app_state.hour, (unsigned)mp_app_state.min);
         (void)mp_extra_weather_set((const uint8_t *)text, (uint16_t)strlen(text));
-        mp_extra_invalidate();
     }
+    mp_extra_invalidate();
 }
