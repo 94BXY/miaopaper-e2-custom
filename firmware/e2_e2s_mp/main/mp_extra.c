@@ -1483,8 +1483,9 @@ static void render_mines(uint8_t *fb, const mp_ui_state_t *st)
 
 static void render_gomoku(uint8_t *fb, const mp_ui_state_t *st)
 {
-    ex_status(fb, st, "五子棋 15x15");
-    const int x0 = 8, y0 = 18, cs = 6;
+    (void)st;
+    /* 全屏棋盘：15×15 占满屏高（112px），居中显示，状态放左右边距。 */
+    const int x0 = 69, y0 = 5, cs = 8;
     for (int i = 0; i < GOMOKU_N; i++) {
         gfx_vline(fb, x0 + i * cs, y0, y0 + (GOMOKU_N - 1) * cs, 1);
         gfx_hline(fb, x0, x0 + (GOMOKU_N - 1) * cs, y0 + i * cs, 1);
@@ -1494,21 +1495,27 @@ static void render_gomoku(uint8_t *fb, const mp_ui_state_t *st)
             uint8_t v = ex.go[y * GOMOKU_N + x];
             int px = x0 + x * cs, py = y0 + y * cs;
             if (v == 1) {
-                gfx_rect(fb, px - 1, py - 1, 3, 3, 1);
+                gfx_rect(fb, px - 2, py - 2, 5, 5, 1);
             } else if (v == 2) {
+                gfx_rect(fb, px - 2, py - 2, 5, 5, 0);
                 gfx_frame(fb, px - 2, py - 2, 5, 5, 1);
             }
         }
     }
-    gfx_frame(fb, x0 + ex.gx * cs - 3, y0 + ex.gy * cs - 3, 7, 7, 1);
+    gfx_frame(fb, x0 + ex.gx * cs - 4, y0 + ex.gy * cs - 4, 9, 9, 1);
+    mp_utf8_draw_px(fb, 4, 6, "五子棋", 12, 64, 1);
+    mp_utf8_draw_px(fb, 4, 24, "15x15", 10, 64, 1);
     if (ex.gdone) {
-        mp_utf8_draw_px(fb, 106, 26, ex.gwin == 1 ? "你赢了！" : "AI 获胜", 12, 120, 1);
-        mp_utf8_draw_px(fb, 106, 48, "[▭]重开", 10, 120, 1);
+        mp_utf8_draw_px(fb, 4, 42, ex.gwin == 1 ? "你赢了" : "AI胜", 12, 64, 1);
     } else {
-        mp_utf8_draw_px(fb, 106, 26, "轮到你", 12, 120, 1);
-        mp_utf8_draw_px(fb, 106, 48, "[▭]重开", 10, 120, 1);
+        mp_utf8_draw_px(fb, 4, 42, "轮到你", 12, 64, 1);
     }
-    ex_hint(fb, "[◀▶]横 [×]竖 [○]落子 [▭]重开");
+    mp_utf8_draw_px(fb, 183, 8, "[◀▶]横", 10, 64, 1);
+    mp_utf8_draw_px(fb, 183, 24, "[×]竖", 10, 64, 1);
+    mp_utf8_draw_px(fb, 183, 40, "[○]落子", 10, 64, 1);
+    mp_utf8_draw_px(fb, 183, 56, "[▭]重开", 10, 64, 1);
+    mp_utf8_draw_px(fb, 183, 78, "长按×", 10, 64, 1);
+    mp_utf8_draw_px(fb, 183, 92, "退出", 10, 64, 1);
 }
 
 static const char *const k_xq_red[8] = {
@@ -1561,8 +1568,8 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     }
 
     const bool flip = (ex.xq.mode == 1u) && (ex.xq.side == 2u);
-    /* 大棋盘：12px 格距，竖向占满 122px 屏高（9×12=108，y=7..115）。 */
-    const int x0 = 8, y0 = 7, cs = 12;
+    /* 全屏棋盘：12px 格距，占满 122px 屏高，水平居中，状态放左右边距。 */
+    const int x0 = 77, y0 = 7, cs = 12;
     for (int i = 0; i < XQ_H; i++) {
         gfx_hline(fb, x0, x0 + (XQ_W - 1) * cs, y0 + i * cs, 1);
     }
@@ -1575,12 +1582,10 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
             gfx_vline(fb, x, y0 + 5 * cs, y0 + (XQ_H - 1) * cs, 1);
         }
     }
-    /* 九宫斜线 */
     xq_diag(fb, x0 + 3 * cs, y0, x0 + 5 * cs, y0 + 2 * cs);
     xq_diag(fb, x0 + 5 * cs, y0, x0 + 3 * cs, y0 + 2 * cs);
     xq_diag(fb, x0 + 3 * cs, y0 + 7 * cs, x0 + 5 * cs, y0 + 9 * cs);
     xq_diag(fb, x0 + 5 * cs, y0 + 7 * cs, x0 + 3 * cs, y0 + 9 * cs);
-    /* 楚河汉界 */
     mp_utf8_draw_px(fb, x0 + cs + 2, y0 + 4 * cs + 1, "楚河", 10, 24, 1);
     mp_utf8_draw_px(fb, x0 + 6 * cs - 2, y0 + 4 * cs + 1, "汉界", 10, 24, 1);
     for (int y = 0; y < XQ_H; y++) {
@@ -1593,17 +1598,14 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
             int side = xq_side(v);
             int type = xq_type(v);
             if (side == 1) {
-                /* 红方：黑底白字 */
                 gfx_rect(fb, px, py, 12, 12, 1);
                 mp_utf8_draw_px(fb, px, py, k_xq_red[type & 7], 12, 12, 0);
             } else {
-                /* 黑方：白底黑字 */
                 gfx_rect(fb, px, py, 12, 12, 0);
                 mp_utf8_draw_px(fb, px, py, k_xq_black[type & 7], 12, 12, 1);
             }
         }
     }
-    /* 选中框 + 光标框 */
     if (ex.xq.sel) {
         int dx = flip ? (XQ_W - 1 - ex.xq.sx) : ex.xq.sx;
         int dy = flip ? (XQ_H - 1 - ex.xq.sy) : ex.xq.sy;
@@ -1615,51 +1617,53 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
         gfx_frame(fb, x0 + dx * cs - 6, y0 + dy * cs - 6, 12, 12, 1);
     }
 
-    /* 右侧信息栏 */
-    const int rx = 112;
+    /* 左右边距信息栏 */
+    mp_utf8_draw_px(fb, 4, 6, "象棋", 12, 68, 1);
     if (ex.xq.done) {
-        mp_utf8_draw_px(fb, rx, 14, ex.xq.win == 1 ? "红方胜！" : "黑方胜！", 12, 132, 1);
-        mp_utf8_draw_px(fb, rx, 42, "[▭]再来一局", 12, 132, 1);
+        mp_utf8_draw_px(fb, 4, 26, ex.xq.win == 1 ? "红方胜" : "黑方胜", 12, 68, 1);
+        mp_utf8_draw_px(fb, 4, 48, "[▭]再来", 10, 68, 1);
+        mp_utf8_draw_px(fb, 4, 64, "长按×退出", 10, 68, 1);
     } else {
         const char *who;
         if (ex.xq.mode) {
-            if (ex.xq.turn == ex.xq.side) {
-                who = (ex.xq.turn == 1u) ? "红方(你)" : "黑方(你)";
-            } else {
-                who = (ex.xq.turn == 1u) ? "红方(远端)" : "黑方(远端)";
-            }
+            who = (ex.xq.turn == ex.xq.side)
+                      ? ((ex.xq.turn == 1u) ? "红方你" : "黑方你")
+                      : ((ex.xq.turn == 1u) ? "红远端" : "黑远端");
         } else {
             who = (ex.xq.turn == 1u) ? "红方走" : "黑方走";
         }
-        mp_utf8_draw_px(fb, rx, 6, who, 12, 132, 1);
+        mp_utf8_draw_px(fb, 4, 26, who, 12, 68, 1);
         if (ex.xq.check) {
-            mp_utf8_draw_px(fb, rx, 24, "将军！", 12, 132, 1);
+            mp_utf8_draw_px(fb, 4, 44, "将军!", 12, 68, 1);
         } else if (ex.xq.sel) {
             uint8_t v = ex.xq.b[ex.xq.sy * XQ_W + ex.xq.sx];
             const char *nm = (xq_side(v) == 1) ? k_xq_red[xq_type(v) & 7]
                                                : k_xq_black[xq_type(v) & 7];
-            mp_utf8_draw_px(fb, rx, 24, nm, 12, 132, 1);
+            mp_utf8_draw_px(fb, 4, 44, nm, 12, 68, 1);
         }
         const char *line3;
         if (ex.xq.mode) {
             line3 = ex.xq_wifi ? mp_chess_link_status_text()
-                               : (ex.xq.side == 1u ? "联机 红方" : "联机 黑方");
+                               : (ex.xq.side == 1u ? "联机红" : "联机黑");
         } else {
             line3 = "本地双人";
         }
-        mp_utf8_draw_px(fb, rx, 42, line3, 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 56, "[◀▶]左右", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 70, "[○]上 [×]下", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 84, "[▭]落子/选", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 98, "长按[▭]重开", 10, 132, 1);
-        mp_utf8_draw_px(fb, rx, 112, "长按[×]退出", 10, 132, 1);
+        mp_utf8_draw_px(fb, 4, 62, line3, 10, 68, 1);
+        mp_utf8_draw_px(fb, 4, 78, "长按▭重开", 10, 68, 1);
+        mp_utf8_draw_px(fb, 4, 94, "长按×退出", 10, 68, 1);
     }
+    mp_utf8_draw_px(fb, 180, 8, "[◀▶]左右", 10, 68, 1);
+    mp_utf8_draw_px(fb, 180, 24, "[○]上", 10, 68, 1);
+    mp_utf8_draw_px(fb, 180, 40, "[×]下", 10, 68, 1);
+    mp_utf8_draw_px(fb, 180, 56, "[▭]落子", 10, 68, 1);
+    mp_utf8_draw_px(fb, 180, 72, "[▭]选子", 10, 68, 1);
 }
 
 static void render_go(uint8_t *fb, const mp_ui_state_t *st)
 {
     (void)st;
-    const int x0 = 8, y0 = 7, cs = 12;
+    /* 全屏棋盘：9×9 占满屏高（104px），居中显示，状态放左右边距。 */
+    const int x0 = 73, y0 = 9, cs = 13;
     for (int i = 0; i < GO_N; i++) {
         gfx_hline(fb, x0, x0 + (GO_N - 1) * cs, y0 + i * cs, 1);
         gfx_vline(fb, x0 + i * cs, y0, y0 + (GO_N - 1) * cs, 1);
@@ -1683,29 +1687,31 @@ static void render_go(uint8_t *fb, const mp_ui_state_t *st)
     }
     gfx_frame(fb, x0 + ex.go_cx * cs - 6, y0 + ex.go_cy * cs - 6, 12, 12, 1);
 
-    const int rx = 112;
+    mp_utf8_draw_px(fb, 4, 6, "围棋", 12, 66, 1);
+    mp_utf8_draw_px(fb, 4, 24, "9x9", 10, 66, 1);
     if (ex.go_done) {
-        const char *res = (ex.go_sb > ex.go_sw) ? "黑胜！"
-                        : (ex.go_sw > ex.go_sb) ? "白胜！" : "和棋";
-        mp_utf8_draw_px(fb, rx, 12, res, 12, 132, 1);
-        char sc[32];
+        const char *res = (ex.go_sb > ex.go_sw) ? "黑胜"
+                        : (ex.go_sw > ex.go_sb) ? "白胜" : "和棋";
+        mp_utf8_draw_px(fb, 4, 40, res, 12, 66, 1);
+        char sc[24];
         snprintf(sc, sizeof(sc), "黑%u 白%u", (unsigned)ex.go_sb, (unsigned)ex.go_sw);
-        mp_utf8_draw_px(fb, rx, 36, sc, 12, 132, 1);
-        mp_utf8_draw_px(fb, rx, 62, "[▭]再来一局", 12, 132, 1);
-        mp_utf8_draw_px(fb, rx, 96, "长按[×]退出", 10, 132, 1);
-        return;
+        mp_utf8_draw_px(fb, 4, 58, sc, 10, 66, 1);
+        mp_utf8_draw_px(fb, 4, 76, "[▭]再来", 10, 66, 1);
+        mp_utf8_draw_px(fb, 4, 92, "长按×退出", 10, 66, 1);
+    } else {
+        mp_utf8_draw_px(fb, 4, 40, ex.go_turn == 1u ? "黑方走" : "白方走", 12, 66, 1);
+        char cap[24];
+        snprintf(cap, sizeof(cap), "提 黑%u 白%u", (unsigned)ex.go_cap_b,
+                 (unsigned)ex.go_cap_w);
+        mp_utf8_draw_px(fb, 4, 58, cap, 10, 66, 1);
+        mp_utf8_draw_px(fb, 4, 74, "长按○停一手", 10, 66, 1);
+        mp_utf8_draw_px(fb, 4, 90, "长按▭重开", 10, 66, 1);
     }
-    mp_utf8_draw_px(fb, rx, 4, ex.go_turn == 1u ? "黑方走" : "白方走", 12, 132, 1);
-    char cap[32];
-    snprintf(cap, sizeof(cap), "提子 黑%u 白%u", (unsigned)ex.go_cap_b,
-             (unsigned)ex.go_cap_w);
-    mp_utf8_draw_px(fb, rx, 22, cap, 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 38, "[◀▶]左右", 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 52, "[○]上 [×]下", 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 66, "[▭]落子", 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 80, "长按○停一手", 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 94, "长按▭重开", 10, 132, 1);
-    mp_utf8_draw_px(fb, rx, 108, "长按×退出", 10, 132, 1);
+    mp_utf8_draw_px(fb, 181, 6, "[◀▶]左右", 10, 66, 1);
+    mp_utf8_draw_px(fb, 181, 21, "[○]上", 10, 66, 1);
+    mp_utf8_draw_px(fb, 181, 36, "[×]下", 10, 66, 1);
+    mp_utf8_draw_px(fb, 181, 51, "[▭]落子", 10, 66, 1);
+    mp_utf8_draw_px(fb, 181, 66, "长按×退出", 10, 66, 1);
 }
 
 static void render_card(uint8_t *fb, const mp_ui_state_t *st, const char *title,
