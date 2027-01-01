@@ -714,7 +714,8 @@ static int chr_main_access(uint16_t conn_handle, uint16_t attr_handle,
      * 此前 0x6B 漏在这里被静默丢弃。 */
     bool op_ok = (op >= MP_BLE_OP_MIN && op <= MP_BLE_OP_MAX) ||
                  (op >= MP_OP_OTA_INFO && op <= MP_OP_OTA_ABORT) ||
-                 (op >= 0x60u && op <= 0x6Du);
+                 (op >= 0x60u && op <= 0x6Du) ||
+                 (op >= 0x79u && op <= 0x7Du);   /* 联机象棋 0x79/0x7A/0x7B、天气 0x7C、WiFi 配置 0x7D */
     if (!op_ok) {
         return 0;
     }
