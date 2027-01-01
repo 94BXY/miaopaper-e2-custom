@@ -28,6 +28,7 @@ idf_component_register(
          "mp_wifi.c"
          "mp_net.c"
          "mp_chess_net.c"
+         "mp_chess_cloud.c"
     INCLUDE_DIRS "."
 
     # Public: the mp_* headers are included across the modules and by main.c,
@@ -41,7 +42,7 @@ idf_component_register(
     #   fatfs — esp_vfs_fat_info("/sdcard") for mp_store_space();
     #   vfs   — VFS mount path used by mp_store.c (PORT_SPEC §6.5).
     PRIV_REQUIRES bt fatfs vfs esp_driver_i2c esp_driver_i2s esp_driver_gpio esp_hw_support esp_pm esp_phy
-                  esp_wifi esp_netif esp_http_server esp_event lwip
+                  esp_wifi esp_netif esp_http_server esp_http_client esp-tls esp_event lwip
                   app_update spi_flash bootloader_support esp_app_format mbedtls
                   esp_rom esp_system esp_timer efuse esp_hal_wdt)
 

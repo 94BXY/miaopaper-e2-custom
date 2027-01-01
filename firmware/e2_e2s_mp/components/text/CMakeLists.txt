@@ -23,7 +23,6 @@ set(_text_defs "")
 # 到 2 KiB 缓存，字库档位（10/12/14/16）全部保留。
 foreach(_pair
         "gb2312_map.bin;TEXT_ASSET_MAP_EMBEDDED"
-        "fontpack/hz10.z;TEXT_ASSET_HZ_PACK"
         "fontpack/hz12.z;TEXT_ASSET_HZ_PACK"
         "fontpack/hz14.z;TEXT_ASSET_HZ_PACK"
         "fontpack/hz16.z;TEXT_ASSET_HZ_PACK")

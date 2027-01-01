@@ -221,11 +221,17 @@ class MainActivity : ComponentActivity() {
     private var scanner: BluetoothLeScanner? = null
     private var scanTimeout: Runnable? = null
     private var pendingExportLogFile: File? = null
+    private var autoFlashPending = false
     private val loggedScanAddrs = HashSet<String>()
     @Volatile private var lastLoggedStageTitle: String? = null
 
     private val pickFirmware = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) loadFirmware(uri)
+        if (uri != null) {
+            autoFlashPending = true
+            loadFirmware(uri)
+        } else {
+            autoFlashPending = false
+        }
     }
 
     private val pickBook = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -418,7 +424,7 @@ class MainActivity : ComponentActivity() {
                         onSendVocabAudio = { startSendVocabAudio() },
                         onPickTts = { launchDocumentPicker(pickTtsFile, arrayOf("*/*")) },
                         onSendTts = { startSendTts() },
-                        onOpenWebUpdate = { openWebUpdate() },
+                        onOpenWebUpdate = { launchDocumentPicker(pickFirmware, arrayOf("*/*")) },
                         onCancel = {
                             AppLog.w("APP", "用户点击取消当前任务")
                             worker?.interrupt()
@@ -435,16 +441,6 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         enableEdgeToEdge()
-    }
-
-    private fun openWebUpdate() {
-        val url = "https://37t4g5e4l8kbck64lxr.traesite.cn/"
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        } catch (e: RuntimeException) {
-            AppLog.w("APP", "打开网页更新页面失败", e)
-            Toast.makeText(this, "无法打开浏览器，请手动访问 $url", Toast.LENGTH_LONG).show()
-        }
     }
 
     private fun readAppVersion(): String {
@@ -1311,6 +1307,10 @@ class MainActivity : ComponentActivity() {
                 worker = null
                 setBusy(false)
                 state.value = result
+                if (name == "RD-FIRMWARE" && autoFlashPending) {
+                    autoFlashPending = false
+                    if (firmware.value != null) startFlash()
+                }
             }
         }, name)
         worker = thread

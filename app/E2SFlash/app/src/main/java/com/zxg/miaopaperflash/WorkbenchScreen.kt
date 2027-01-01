@@ -504,7 +504,7 @@ internal fun WorkbenchScreen(
 
         WorkbenchCard("更新") {
             Text(
-                "固件更新请通过网页端完成，点击下方按钮打开网页更新页面。",
+                "选择固件文件并更新设备固件。",
                 color = WbMuted,
                 fontSize = 12.sp,
             )

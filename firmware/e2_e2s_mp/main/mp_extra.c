@@ -26,6 +26,7 @@
 #include "mp_xiangqi.h"
 #include "mp_net.h"
 #include "mp_chess_net.h"
+#include "mp_chess_cloud.h"
 #include "rc_common.h"
 
 #ifdef ESP_PLATFORM
@@ -611,11 +612,13 @@ static void go_reset(void);
 void mp_extra_exit(void)
 {
     mp_chess_link_stop();
+    mp_chess_cloud_stop();
 }
 
 void mp_extra_enter(uint8_t app_id)
 {
     mp_chess_link_stop();
+    mp_chess_cloud_stop();
     memset(&ex, 0, sizeof(ex));
     ex.app = app_id % MP_EX_COUNT;
     ex.seed = rc_now_ms() | 1u;
@@ -975,13 +978,18 @@ void mp_extra_key(uint8_t key, bool is_long)
     case MP_EX_XIANGQI:
         if (!ex.xq_started) {
             if (key == KEY_PREV) {
-                ex.sub = (uint8_t)((ex.sub + 2u) % 3u);
+                ex.sub = (uint8_t)((ex.sub + 3u) % 4u);
             } else if (key == KEY_NEXT || key == KEY_MENU) {
-                ex.sub = (uint8_t)((ex.sub + 1u) % 3u);
+                ex.sub = (uint8_t)((ex.sub + 1u) % 4u);
             } else if (key == KEY_OK) {
                 if (ex.sub == 0u) {
                     ex.xq_wifi = 0;
                     xq_reset(&ex.xq, 0);
+                } else if (ex.sub == 3u) {
+                    ex.xq_wifi = 3;
+                    xq_reset(&ex.xq, 1u);
+                    ex.xq.side = 1u;
+                    (void)mp_chess_cloud_start();
                 } else {
                     ex.xq_wifi = ex.sub;         /* 1=主机(红) 2=加入(黑) */
                     xq_reset(&ex.xq, 1u);
@@ -1001,7 +1009,9 @@ void mp_extra_key(uint8_t key, bool is_long)
         if ((key == KEY_FUNC && is_long) || (ex.xq.done && key == KEY_FUNC && !is_long)) {
             if (ex.xq.mode == 1u) {
                 mp_extra_chess_reset_online();
-                if (ex.xq_wifi) {
+                if (ex.xq_wifi == 3u) {
+                    (void)mp_chess_cloud_send_reset();
+                } else if (ex.xq_wifi) {
                     (void)mp_chess_link_send_reset();
                 }
             } else {
@@ -1014,7 +1024,10 @@ void mp_extra_key(uint8_t key, bool is_long)
             break;
         }
         bool my_turn = (ex.xq.mode != 1u) || (ex.xq.turn == ex.xq.side);
-        if (ex.xq.mode == 1u && ex.xq_wifi && mp_chess_link_state() != 3u) {
+        if (ex.xq.mode == 1u && ex.xq_wifi == 3u && mp_chess_cloud_state() != 3u) {
+            my_turn = false;
+        } else if (ex.xq.mode == 1u && ex.xq_wifi && ex.xq_wifi != 3u &&
+                   mp_chess_link_state() != 3u) {
             my_turn = false;
         }
         bool flip = (ex.xq.mode == 1u) && (ex.xq.side == 2u);
@@ -1049,7 +1062,9 @@ void mp_extra_key(uint8_t key, bool is_long)
                     if (ex.xq.mode == 1u && mover == ex.xq.side) {
                         uint8_t from_i = (uint8_t)(fy * XQ_W + fx);
                         uint8_t to_i = (uint8_t)(ty * XQ_W + tx);
-                        if (ex.xq_wifi) {
+                        if (ex.xq_wifi == 3u) {
+                            (void)mp_chess_cloud_send_move(from_i, to_i);
+                        } else if (ex.xq_wifi) {
                             (void)mp_chess_link_send_move(from_i, to_i);
                         } else {
 #ifdef ESP_PLATFORM
@@ -1137,6 +1152,21 @@ void mp_extra_key(uint8_t key, bool is_long)
 
 bool mp_extra_tick(uint32_t now_ms)
 {
+    if (ex.app == MP_EX_XIANGQI && ex.xq_started && ex.xq.mode == 1u &&
+        ex.xq_wifi == 3u) {
+        uint8_t cs = mp_chess_cloud_side();
+        if (cs && cs != ex.xq.side) {
+            uint8_t side = cs;
+            xq_reset(&ex.xq, 1u);
+            ex.xq.side = side;
+            if (side == 2u) {
+                ex.xq.cx = 4;
+                ex.xq.cy = 2;
+            }
+            ex.xq_dirty = 1;
+        }
+    }
+
     if (ex.xq_dirty) {
         ex.xq_dirty = 0;
         return true;
@@ -1545,14 +1575,14 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
     ex_status(fb, st, "中国象棋");
     if (!ex.xq_started) {
         /* 模式选择页 */
-        static const char *const k_mode_title[3] = {
-            "本地双人", "WiFi 主机(红)", "WiFi 加入(黑)"
+        static const char *const k_mode_title[4] = {
+            "本地双人", "WiFi 主机(红)", "WiFi 加入(黑)", "服务器联机"
         };
-        static const char *const k_mode_sub[3] = {
-            "同机轮流", "开热点等对方", "连主机热点"
+        static const char *const k_mode_sub[4] = {
+            "同机轮流", "开热点等对方", "连主机热点", "自动匹配对手"
         };
-        for (int i = 0; i < 3; i++) {
-            int y = 18 + i * 26;
+        for (int i = 0; i < 4; i++) {
+            int y = 14 + i * 22;
             bool sel = (ex.sub == (uint8_t)i);
             if (sel) {
                 gfx_rect(fb, 12, y, 226, 20, 1);
@@ -1643,7 +1673,8 @@ static void render_xiangqi(uint8_t *fb, const mp_ui_state_t *st)
         }
         const char *line3;
         if (ex.xq.mode) {
-            line3 = ex.xq_wifi ? mp_chess_link_status_text()
+            line3 = (ex.xq_wifi == 3u) ? mp_chess_cloud_status_text()
+                  : ex.xq_wifi ? mp_chess_link_status_text()
                                : (ex.xq.side == 1u ? "联机红" : "联机黑");
         } else {
             line3 = "本地双人";

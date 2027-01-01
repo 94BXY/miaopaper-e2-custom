@@ -113,6 +113,28 @@ function serveStatic(req, res, pathname) {
 
 function handleApi(req, res, url) {
   const pathname = url.pathname;
+  if (req.method === 'POST' && pathname === '/api/quick') {
+    return readJson(req, (body) => {
+      if (!body) return json(res, 400, { error: 'bad_json' });
+      cleanup();
+      const game = body.game === 'gomoku' ? 'gomoku' : (body.game === 'go' ? 'go' : 'xiangqi');
+      for (const room of rooms.values()) {
+        if (room.waiting && room.game === game && Date.now() - room.created < 120000) {
+          room.waiting = false;
+          touch(room, 'black');
+          return json(res, 200, { room: room.code, role: 'black', game, matched: true });
+        }
+      }
+      const code = newCode();
+      const room = {
+        code, game, moves: [], seq: 0,
+        created: Date.now(), waiting: true,
+        seen: { red: Date.now(), black: 0 },
+      };
+      rooms.set(code, room);
+      return json(res, 200, { room: code, role: 'red', game, matched: false });
+    });
+  }
   if (req.method === 'POST' && pathname === '/api/create') {
     return readJson(req, (body) => {
       if (!body) return json(res, 400, { error: 'bad_json' });

@@ -18,8 +18,8 @@ android {
         applicationId "com.zxg.miaopaperflash"
         minSdk 26
         targetSdk 34
-        versionCode 47
-        versionName "1.7.0"
+        versionCode 48
+        versionName "1.7.1"
     }
     signingConfigs {
         release {

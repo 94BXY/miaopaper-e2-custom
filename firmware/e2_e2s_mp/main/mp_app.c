@@ -65,6 +65,7 @@
 #include "mp_wifi.h"
 #include "mp_net.h"
 #include "mp_chess_net.h"
+#include "mp_chess_cloud.h"
 #include "power.h"
 #include "rc_common.h"
 #include "reader_cfg.h"
@@ -3141,9 +3142,8 @@ static void settings_activate(void)
         go_screen(MP_SCREEN_CLOCK_SETTING, 0);
         break;
     case SET_ITEM_READ_FONT:
-        mp_settings.read_font_px = (mp_settings.read_font_px == 10u) ? 12u
-                                 : (mp_settings.read_font_px == 12u) ? 14u
-                                 : (mp_settings.read_font_px == 14u) ? 16u : 10u;
+        mp_settings.read_font_px = (mp_settings.read_font_px == 12u) ? 14u
+                                 : (mp_settings.read_font_px == 14u) ? 16u : 12u;
         if (mp_app_state.book_open) {
             mp_page_hist_reset();
             (void)measure_page(mp_app_state.char_pos);
@@ -6565,8 +6565,8 @@ void mp_app_boot(void)
             ? MP_READ_DIR_PORTRAIT
             : MP_READ_DIR_LANDSCAPE;
     mp_settings.lock_display = MP_LOCK_DISP_IMAGE;
-    if (mp_settings.read_font_px != 10u && mp_settings.read_font_px != 12u &&
-        mp_settings.read_font_px != 14u && mp_settings.read_font_px != 16u) {
+    if (mp_settings.read_font_px == 10u || (mp_settings.read_font_px != 12u &&
+        mp_settings.read_font_px != 14u && mp_settings.read_font_px != 16u)) {
         mp_settings.read_font_px = 14u;
     }
     if (mp_settings.tts_speed > 5u) {
@@ -6826,6 +6826,7 @@ void mp_app_run(void)
         mp_wifi_poll();
         mp_net_poll();
         mp_chess_link_poll();
+        mp_chess_cloud_poll();
 
         /* 1) 先抽干 BLE 队列（§7.4 的流控：上传期间不重绘）。 */
         while (mp_ble_req_get(&r, 0)) {
