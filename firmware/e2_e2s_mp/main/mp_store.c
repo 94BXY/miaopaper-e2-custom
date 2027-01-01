@@ -63,7 +63,7 @@ static const char *TAG = "mp_store";
 #define CLOCK_MAGIC3 '1'
 
 const uint16_t mp_sleep_timeout_s[MP_SLEEP_TIMEOUT_COUNT] = {60, 120, 180, 300};
-const uint16_t mp_gc_interval[MP_GC_INTERVAL_COUNT] = {10, 20, 50, 100};
+const uint16_t mp_gc_interval[MP_GC_INTERVAL_COUNT] = {10, 20, 50, 100, 200, 0};
 mp_settings_t mp_settings;
 mp_stats_t mp_stats;
 

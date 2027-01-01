@@ -855,6 +855,7 @@ typedef enum {
     SET_ITEM_READ_DIR,
     SET_ITEM_SLEEP,
     SET_ITEM_BLE,
+    SET_ITEM_GC,
     SET_ITEM_BACKLIGHT,
     SET_ITEM_TIME,
     SET_ITEM_READ_STATS,
@@ -876,6 +877,7 @@ static const uint8_t k_set_items_bl[] = {
     SET_ITEM_READ_DIR,
     SET_ITEM_SLEEP,
     SET_ITEM_BLE,
+    SET_ITEM_GC,
     SET_ITEM_BACKLIGHT,
     SET_ITEM_TIME,
     SET_ITEM_READ_STATS,
@@ -893,6 +895,7 @@ static const uint8_t k_set_items_nobl[] = {
     SET_ITEM_READ_DIR,
     SET_ITEM_SLEEP,
     SET_ITEM_BLE,
+    SET_ITEM_GC,
     SET_ITEM_TIME,
     SET_ITEM_READ_STATS,
     SET_ITEM_ABOUT,
@@ -948,6 +951,20 @@ static void settings_fill(mp_ui_state_t *v, const uint8_t *items, uint8_t count)
             r->kind = MP_ROW_TOGGLE;
             r->on = mp_settings.ble_enabled ? 1 : 0;
             break;
+        case SET_ITEM_GC: {
+            static const char *const gc_names[MP_GC_INTERVAL_COUNT] = {
+                "每10次局刷", "每20次局刷", "每50次局刷",
+                "每100次局刷", "每200次局刷", "关闭(仅手动)"
+            };
+            uint8_t gi = mp_settings.gc_interval_idx;
+            if (gi >= MP_GC_INTERVAL_COUNT) {
+                gi = 0;
+            }
+            r->label = "全刷频率";
+            r->kind = MP_ROW_VALUE;
+            r->value = gc_names[gi];
+            break;
+        }
         case SET_ITEM_SLEEP: {
             uint16_t sec = mp_sleep_timeout_s[si];
             r->label = "锁屏";
@@ -3097,6 +3114,13 @@ static void settings_activate(void)
                 }
             }
         }
+        (void)mp_settings_save();
+        page_commit();
+        break;
+    case SET_ITEM_GC:
+        mp_settings.gc_interval_idx =
+            (uint8_t)((mp_settings.gc_interval_idx + 1) % MP_GC_INTERVAL_COUNT);
+        display_set_gc((uint8_t)mp_gc_interval[mp_settings.gc_interval_idx], 0u);
         (void)mp_settings_save();
         page_commit();
         break;
