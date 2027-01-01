@@ -565,6 +565,107 @@ void mp_net_tick(uint32_t now_ms)
     }
 }
 
+int mp_net_scan_ssids(char *out, size_t cap)
+{
+    if (!out || cap < 2u) return -1;
+    out[0] = '\0';
+    if (s_busy || s_pending || mp_wifi_running() || mp_chess_link_busy()) {
+        return -1;
+    }
+    bool wifi_inited = false;
+    bool wifi_started = false;
+    esp_netif_t *sta = NULL;
+    int ret = -1;
+    esp_err_t e = esp_netif_init();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) goto done;
+    e = esp_event_loop_create_default();
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) goto done;
+    sta = esp_netif_create_default_wifi_sta();
+    if (!sta) goto done;
+    wifi_init_config_t icfg = WIFI_INIT_CONFIG_DEFAULT();
+    e = esp_wifi_init(&icfg);
+    if (e != ESP_OK) {
+        mp_ltvox_drop_arena();
+        e = esp_wifi_init(&icfg);
+        if (e != ESP_OK) goto done;
+    }
+    wifi_inited = true;
+    if (esp_wifi_set_mode(WIFI_MODE_STA) != ESP_OK ||
+        esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK ||
+        esp_wifi_start() != ESP_OK) {
+        goto done;
+    }
+    wifi_started = true;
+    vTaskDelay(pdMS_TO_TICKS(120));
+    wifi_scan_config_t sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.show_hidden = false;
+    sc.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    sc.scan_time.active.min = 60;
+    sc.scan_time.active.max = 120;
+    if (esp_wifi_scan_start(&sc, true) != ESP_OK) goto done;
+    uint16_t n = 0;
+    if (esp_wifi_scan_get_ap_num(&n) != ESP_OK || n == 0u) goto done;
+    if (n > 16u) n = 16u;
+    wifi_ap_record_t *recs = (wifi_ap_record_t *)calloc(n, sizeof(wifi_ap_record_t));
+    if (!recs) goto done;
+    uint16_t got = n;
+    if (esp_wifi_scan_get_ap_records(&got, recs) != ESP_OK) {
+        free(recs);
+        goto done;
+    }
+    /* 按 RSSI 从强到弱排序（简单插入排序，最多 16 条）。 */
+    for (uint16_t i = 1; i < got; i++) {
+        wifi_ap_record_t key = recs[i];
+        int j = (int)i - 1;
+        while (j >= 0 && recs[j].rssi < key.rssi) {
+            recs[j + 1] = recs[j];
+            j--;
+        }
+        recs[j + 1] = key;
+    }
+    size_t pos = 0;
+    for (uint16_t i = 0; i < got; i++) {
+        const char *ssid = (const char *)recs[i].ssid;
+        if (!ssid[0]) continue;
+        size_t sl = strnlen(ssid, 32u);
+        if (sl == 0u) continue;
+        /* 去重 */
+        bool dup = false;
+        for (size_t k = 0; k < pos; ) {
+            const char *line = out + k;
+            size_t ll = 0;
+            while (line[ll] && line[ll] != '\n') ll++;
+            if (ll == sl && memcmp(line, ssid, sl) == 0) { dup = true; break; }
+            k += ll + 1u;
+        }
+        if (dup) continue;
+        if (pos + sl + 1u >= cap) break;
+        for (size_t k = 0; k < sl; k++) {
+            char ch = ssid[k];
+            if (ch == '\n' || ch == '\r' || ch == '\t') ch = ' ';
+            out[pos++] = ch;
+        }
+        out[pos++] = '\n';
+    }
+    free(recs);
+    if (pos > 0u) {
+        out[pos - 1u] = '\0';
+        ret = 0;
+    }
+done:
+    if (wifi_started) {
+        (void)esp_wifi_stop();
+    }
+    if (wifi_inited) {
+        (void)esp_wifi_deinit();
+    }
+    if (sta) {
+        esp_netif_destroy_default_wifi(sta);
+    }
+    return ret;
+}
+
 void mp_net_poll(void)
 {
     if (!s_result_ready) {

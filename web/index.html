@@ -123,7 +123,13 @@
     <h2><span class="dot"></span>设备 WiFi 联网（自动对时 / 今日天气）</h2>
     <div class="stack">
       <div class="row">
-        <input type="text" id="wifiSsid" placeholder="WiFi 名称（SSID）" autocomplete="off">
+        <button id="btnWifiScan" class="small ghost" disabled>扫描附近 WiFi</button>
+        <select id="wifiScanList" class="hidden" style="flex:1 1 220px; min-width:0; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card2); color:var(--text); font-size:12.5px;">
+          <option value="">— 选择扫描到的 WiFi（也可在下方手动填写）—</option>
+        </select>
+      </div>
+      <div class="row">
+        <input type="text" id="wifiSsid" placeholder="WiFi 名称（SSID，可手动填写或从上方选择）" autocomplete="off">
         <input type="password" id="wifiPass" placeholder="WiFi 密码（开放网络留空）" autocomplete="off">
       </div>
       <div class="row">
@@ -144,7 +150,7 @@
       <select id="fwPreset">
         <option value="">— 直接选择内置固件版本 —</option>
         <optgroup label="本仓库稳定版（推荐）">
-          <option value="fw/miaopaper_e2_e2s_1.6.15.bin">1.6.15-custom（推荐 · 象棋新键位 ◀▶左右/○上×下/▭落子/长按▭重开）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.16.bin">1.6.16-custom（推荐 · WiFi 自动扫描/手动填写 · 象棋新键位/大棋盘汉字棋子）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
         </optgroup>
@@ -308,6 +314,7 @@ function updateUI() {
   $('btnSyncTime').disabled = !canQuery || mode !== 'reader';
   $('btnSyncWeather').disabled = !canQuery || mode !== 'reader';
   $('btnWifiSave').disabled = !canQuery || mode !== 'reader';
+  $('btnWifiScan').disabled = !canQuery || mode !== 'reader';
   $('wifiPill').textContent = mode === 'reader'
     ? (connected ? '可配置' : '未连接设备')
     : '仅自定义固件';
@@ -1450,6 +1457,55 @@ $('btnSyncWeather').addEventListener('click', async () => {
 
 $('btnWifiSave').addEventListener('click', async () => {
   try { await readerPushWifiConfig(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+async function readerScanWifi() {
+  if (!reader) throw new Error('未连接');
+  const pill = $('wifiPill');
+  pill.textContent = '正在扫描 WiFi…';
+  pill.className = 'pill warn';
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x7e]), true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7e, 10000, '扫描 WiFi');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备扫描 WiFi 失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+  const text = new TextDecoder().decode(rsp.slice(2));
+  const list = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  const sel = $('wifiScanList');
+  sel.innerHTML = '<option value="">— 选择扫描到的 WiFi（也可在下方手动填写）—</option>';
+  for (const ssid of list) {
+    const o = document.createElement('option');
+    o.value = ssid;
+    o.textContent = ssid;
+    sel.appendChild(o);
+  }
+  sel.classList.remove('hidden');
+  if (list.length) {
+    sel.value = list[0];
+    $('wifiSsid').value = list[0];
+  }
+  pill.textContent = list.length ? `扫描到 ${list.length} 个 WiFi` : '未扫描到 WiFi';
+  pill.className = 'pill ' + (list.length ? 'ok' : 'warn');
+  log(`扫描到 ${list.length} 个 WiFi：${list.join(' / ') || '无'}`, list.length ? 'ok' : 'warn');
+}
+
+$('btnWifiScan').addEventListener('click', async () => {
+  try {
+    await readerScanWifi();
+  } catch (e) {
+    log('扫描 WiFi 失败：' + (e.message || e), 'err');
+    $('wifiPill').textContent = '扫描失败';
+    $('wifiPill').className = 'pill err';
+  } finally {
+    updateUI();
+  }
+});
+
+$('wifiScanList').addEventListener('change', (e) => {
+  if (e.target.value) {
+    $('wifiSsid').value = e.target.value;
+  }
 });
 
 async function setFirmwareFromBuffer(name, arrayBuffer, note) {

@@ -5757,6 +5757,34 @@ void mp_app_ble_req(const mp_ble_req_t *req)
         reply_st(0x7D, rc == 0 ? MP_ST_OK : MP_ST_FAIL);
         break;
     }
+    case 0x7E: { /* 扫描附近 WiFi：回 [0x7E][status][换行分隔 SSID 列表] */
+        char *sbuf = (char *)malloc(200);
+        uint8_t *pkt = (uint8_t *)malloc(204);
+        uint8_t st = MP_ST_FAIL;
+        uint16_t n = 0;
+        if (sbuf && pkt) {
+            int rc = mp_net_scan_ssids(sbuf, 200);
+            if (rc == 0) {
+                st = MP_ST_OK;
+                size_t len = strlen(sbuf);
+                uint16_t mtu = mp_ble_mtu();
+                uint16_t maxp = (mtu > 3u) ? (uint16_t)(mtu - 3u) : 20u;
+                if (maxp > 204u) maxp = 204u;
+                if (len > (size_t)(maxp - 2u)) len = (size_t)(maxp - 2u);
+                n = (uint16_t)len;
+            }
+            pkt[0] = 0x7E;
+            pkt[1] = st;
+            if (n > 0u) memcpy(pkt + 2, sbuf, n);
+            (void)mp_ble_notify(pkt, (uint16_t)(2u + n));
+        } else {
+            uint8_t p[2] = {0x7E, MP_ST_FAIL};
+            (void)mp_ble_notify(p, sizeof(p));
+        }
+        free(sbuf);
+        free(pkt);
+        break;
+    }
     case 0x60:
     case 0x61:
     case 0x62:

@@ -5,6 +5,7 @@
  * 之后设备在开机、进入「今日天气」或保存配置时自动连接该 WiFi 并更新。
  * 网络操作在独立任务中执行，SD 写入与系统时间更新回到 app 任务（mp_net_poll）。 */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 /* 保存 BLE 0x7D 下发的 WiFi/位置配置并触发一次联网同步。
@@ -25,3 +26,7 @@ bool mp_net_busy(void);
 
 /* 当前联网状态文案（UTF-8，用于天气页与网页提示）。 */
 const char *mp_net_status_text(void);
+
+/* BLE 0x7E：扫描附近 2.4 GHz WiFi，按信号强度返回换行分隔的 SSID 列表。
+ * 返回 0 成功（out 为 UTF-8 文本），-1 失败或当前 WiFi 通道被占用。仅 app 任务调用。 */
+int mp_net_scan_ssids(char *out, size_t cap);
