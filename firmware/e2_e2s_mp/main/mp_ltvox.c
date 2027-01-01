@@ -61,12 +61,11 @@ static RTC_NOINIT_ATTR uint32_t s_bn_tries;
 static RTC_NOINIT_ATTR uint32_t s_bn_tag;    /* tag 哈希：换固件才重置崩溃计数 */
 
 /* 预留工作区之后至少要给系统留下这么多内部堆，否则宁可放弃测速。 */
-/* 开机堆实测约 209 KB；旧阈值 116 KB 太保守：209-91=118 KB 只差一点就会被
- * 判成“余量不足”而在开机释放工作区，之后开着蓝牙（占约 60 KB）再想抢回
- * 91 KB 必然失败 → 朗读一律报“引擎未就绪”。v25 实测只剩约 9 KB 运行期空闲堆
- * 仍稳定，这里取 32 KB：既能保住开机预留（蓝牙仍能在 118 KB 里起栈），
- * 又能在蓝牙已起栈后按需补回工作区。 */
-#define LTVOX_MIN_HEAP_KEEP  (32u * 1024u)
+/* 加入 WiFi/HTTPS/四套字库后，开机可用内部堆只剩约 80 KB（静态 DRAM 已占 244 KB），
+ * 测速前停掉蓝牙（约 40 KB）后空闲约 120 KB，借走 91 KB 工作区只剩约 29 KB。
+ * v25 实测运行期只剩约 9 KB 仍稳定，这里取 12 KB：既保住安全余量，
+ * 又不会因为 32 KB 阈值把测速直接判成“预留失败”。 */
+#define LTVOX_MIN_HEAP_KEEP  (12u * 1024u)
 
 extern const uint8_t *ch8_acoustic, *ch8_acoustic_end;
 extern const uint8_t *ch8_vocoder,  *ch8_vocoder_end;
