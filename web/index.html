@@ -142,12 +142,19 @@
     <h2><span class="dot"></span>固件刷机（OTA）</h2>
     <div class="stack">
       <select id="fwPreset">
-        <option value="">— 直接选择内置稳定固件版本 —</option>
-        <option value="fw/miaopaper_e2_e2s_1.6.11.bin">1.6.11-custom（推荐 · WiFi直连象棋 · 自动对时/天气 · 卡死修复）</option>
-        <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
-        <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
+        <option value="">— 直接选择内置固件版本 —</option>
+        <optgroup label="本仓库稳定版（推荐）">
+          <option value="fw/miaopaper_e2_e2s_1.6.11.bin">1.6.11-custom（推荐 · WiFi直连象棋 · 自动对时/天气 · 卡死修复）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
+        </optgroup>
+        <optgroup label="社区 / 他人制作（GitHub 原作者发布）">
+          <option value="fw/miaopaper_v95_1.6.0_94BXY.bin">94BXY v1.6.0 · 固件 v95（社区 @不了解地 · E2 工具箱增强版）</option>
+          <option value="fw/miaopaper_e2_e2s_1.5.4_94BXY.bin">94BXY v1.5.4-custom（社区上游 · 小说/音乐/单词）</option>
+          <option value="fw/miaopaper_e2_e2s_1.3.3_ZXG.bin">ZhengXieGang v1.3.3（原版工具箱 · 电子书固件）</option>
+        </optgroup>
       </select>
-      <div class="hint" style="margin-top:4px">也可以手动选择本地固件文件：</div>
+      <div class="hint" style="margin-top:4px">社区固件为他人制作，功能界面不同；随时可在本列表选回本仓库稳定版。也可以手动选择本地固件文件：</div>
       <input type="file" id="fwFile" accept=".bin">
       <div id="fwInfo" class="filebox hint">尚未选择固件。请选择内置版本，或选择本地 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。</div>
       <div class="hint" id="modeHint">连接后自动识别固件类型：自定义固件走 0x50..0x54 原地自更新；原厂固件走 A5 刷入。</div>
