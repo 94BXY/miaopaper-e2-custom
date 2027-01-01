@@ -6052,6 +6052,28 @@ static uint8_t lock_deep_sleep_due(uint32_t now)
            MP_LOCK_SLEEP_GRACE_MS;
 }
 
+/* 每分钟检查一次闹钟：设备醒着（亮屏/阅读/充电/蓝牙连接）时也能响铃。 */
+static uint32_t s_alarm_fired_key;
+static void alarm_check(void)
+{
+    if (!mp_settings.alarm_enabled) {
+        return;
+    }
+    if (mp_app_state.hour != mp_settings.alarm_hour ||
+        mp_app_state.min != mp_settings.alarm_min) {
+        return;
+    }
+    uint32_t key = ((((uint32_t)mp_app_state.month * 32u + mp_app_state.day) * 24u +
+                     mp_app_state.hour) * 60u) + mp_app_state.min;
+    if (key == s_alarm_fired_key) {
+        return;
+    }
+    s_alarm_fired_key = key;
+    (void)mp_audio_play_melody(0, false);
+    ESP_LOGI(TAG, "alarm fired %02u:%02u", (unsigned)mp_settings.alarm_hour,
+             (unsigned)mp_settings.alarm_min);
+}
+
 /* 计算下一次深睡定时唤醒秒数：闹钟优先，其次锁屏定时刷新（10/30 分钟）。 */
 static uint32_t deep_sleep_timer_s(void)
 {
@@ -6060,7 +6082,7 @@ static uint32_t deep_sleep_timer_s(void)
         int alarm_min = (int)mp_settings.alarm_hour * 60 + (int)mp_settings.alarm_min;
         int diff = alarm_min - now_min;
         if (diff <= 0) diff += 24 * 60;
-        uint32_t secs = (uint32_t)diff * 60u;
+        uint32_t secs = (uint32_t)diff * 60u + 2u;
         if (secs < 30u) secs = 30u;
         return secs;
     }
@@ -6283,6 +6305,7 @@ void mp_app_tick(uint32_t now)
 
     take_pending_time(now);
     time_update(now);
+    alarm_check();
 
     /* 运行期周期重校准 RTC 慢时钟（上传期间跳过，避免 15 ms 级阻塞挤掉收包预算）。 */
     if (!mp_app_state.uploading &&
@@ -6644,8 +6667,7 @@ void mp_app_boot(void)
     mp_app_state.has_backlight = (mp_backlight_supported() || rtc_had_bl) ? 1u : 0u;
 
     if (s_woke_alarm) {
-        s_woke_alarm = 0;
-        (void)mp_audio_play_melody(0, false);   /* 闹钟响铃 */
+        s_woke_alarm = 0;                      /* 由主循环 alarm_check 统一响铃 */
     }
 
     ESP_LOGI(TAG, "boot: books=%u storage=%u backlight=%u",

@@ -56,7 +56,6 @@ internal fun WorkbenchScreen(
     devices: List<ScanEntry>,
     scanning: Boolean,
     scanned: Boolean,
-    firmware: FirmwareInfo?,
     book: PreparedBook?,
     bookTitle: String,
     bookQueueCount: Int,
@@ -97,8 +96,7 @@ internal fun WorkbenchScreen(
     onSendVocabAudio: () -> Unit,
     onPickTts: () -> Unit,
     onSendTts: () -> Unit,
-    onPickFirmware: () -> Unit,
-    onFlash: () -> Unit,
+    onOpenWebUpdate: () -> Unit,
     onCancel: () -> Unit,
     onDismissStatus: () -> Unit,
 ) {
@@ -111,9 +109,9 @@ internal fun WorkbenchScreen(
     ) {
         Row(verticalAlignment = Alignment.Top) {
             Column(modifier = Modifier.weight(1f)) {
-                Text("MiaoReader 工作台", color = WbText, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                Text("墨水屏阅读器", color = WbText, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "连接设备后，可对 MiaoPaper 进行设置",
+                    "连接设备后可传输电子书、锁屏图、音乐与词书",
                     color = WbMuted,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(top = 2.dp),
@@ -136,7 +134,7 @@ internal fun WorkbenchScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         when {
-                            target != null -> "已选设备：${target.name}"
+                            target != null -> "已选设备：墨水屏阅读器"
                             scanning -> "正在扫描附近的设备…"
                             scanned -> "扫描完成，未发现设备"
                             else -> "蓝牙连接"
@@ -147,8 +145,8 @@ internal fun WorkbenchScreen(
                     )
                     Text(
                         when {
-                            target != null -> if (target.model == DeviceModel.READER) "MPP_E2S · 可传输/刷机" else "A5 协议设备"
-                            else -> "点击「连接设备」扫描并选择 MPP_E2S"
+                            target != null -> "已连接 · 可传输电子书 / 锁屏图 / 媒体"
+                            else -> "点击「连接设备」扫描并选择墨水屏阅读器"
                         },
                         color = WbMuted,
                         fontSize = 11.sp,
@@ -194,9 +192,9 @@ internal fun WorkbenchScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(entry.name, color = WbText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("墨水屏阅读器", color = WbText, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Text(
-                                "${entry.model} · RSSI ${entry.rssi}",
+                                "信号 ${entry.rssi} dBm",
                                 color = WbMuted,
                                 fontSize = 11.sp,
                             )
@@ -234,9 +232,9 @@ internal fun WorkbenchScreen(
             }
             Text(
                 if (transferMode == TransferMode.WIFI) {
-                    "WiFi：设备按需开热点，手机自动连接并 HTTP 上传；需固件 1.6.3+ 且设备未锁屏。刷机仍走蓝牙。"
+                    "WiFi：设备按需开热点，手机自动连接并 HTTP 上传；需固件 1.6.3+ 且设备未锁屏。"
                 } else {
-                    "蓝牙：兼容原版协议，无需切换 WiFi。刷机固定走蓝牙。"
+                    "蓝牙：兼容原版协议，无需切换 WiFi。"
                 },
                 color = WbMuted,
                 fontSize = 11.sp,
@@ -504,45 +502,19 @@ internal fun WorkbenchScreen(
             )
         }
 
-        WorkbenchCard("固件升级") {
+        WorkbenchCard("更新") {
             Text(
-                firmware?.let { "${it.fileName} · ${it.version ?: "未知版本"} · ${(it.bytes.size + 1023) / 1024} KB" }
-                    ?: "未选择固件（.bin）",
-                color = if (firmware == null) WbMuted else WbText,
+                "固件更新请通过网页端完成，点击下方按钮打开网页更新页面。",
+                color = WbMuted,
                 fontSize = 12.sp,
             )
-            if (firmware != null) {
-                Text(
-                    "SHA256 ${firmware.sha256.take(24)}…",
-                    color = WbMuted,
-                    fontSize = 10.sp,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
             Spacer(Modifier.height(8.dp))
-            Row {
-                OutlinedButton(
-                    onClick = onPickFirmware,
-                    enabled = !state.busy,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                ) { Text("选择固件", fontSize = 12.sp) }
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = onFlash,
-                    enabled = !state.busy && target != null && firmware != null,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = WbErr),
-                ) { Text("刷入固件（蓝牙）", fontSize = 12.sp) }
-            }
-            Text(
-                "刷机固定走蓝牙，不会使用 WiFi 通道。",
-                color = WbMuted,
-                fontSize = 11.sp,
-                modifier = Modifier.padding(top = 6.dp),
-            )
+            Button(
+                onClick = onOpenWebUpdate,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = WbPrimary),
+            ) { Text("更新", fontSize = 13.sp) }
         }
 
         Spacer(Modifier.height(16.dp))

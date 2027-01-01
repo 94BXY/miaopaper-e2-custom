@@ -160,7 +160,7 @@
       <select id="fwPreset">
         <option value="">— 直接选择内置固件版本 —</option>
         <optgroup label="本仓库稳定版（推荐）">
-          <option value="fw/miaopaper_e2_e2s_1.6.19.bin">1.6.19-custom（推荐 · WiFi 连接修复 · 全刷频率可调 · 围棋9x9 · 象棋WiFi直连）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.20.bin">1.6.20-custom（推荐 · 闹钟修复 · WiFi 连接修复 · 全刷频率可调 · 围棋9x9）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
           <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
         </optgroup>
@@ -1533,8 +1533,8 @@ $('wifiScanList').addEventListener('change', (e) => {
 });
 
 const FW_DOCS = {
-  'miaopaper_e2_e2s_1.6.19.bin': {
-    title: '1.6.19-custom（本仓库最新稳定版）',
+  'miaopaper_e2_e2s_1.6.20.bin': {
+    title: '1.6.20-custom（本仓库最新稳定版）',
     subtitle: '作者：本仓库维护（B站 UID 3546735544634024） · 适用于 E2 / E2S（8 MB Flash）',
     features: [
       '中国象棋：9×10 大棋盘 + 汉字棋子（红方黑底白字 / 黑方白底黑字），键位 ◀▶左右、○上、×下、▭落子、长按▭重开。',
@@ -1543,6 +1543,7 @@ const FW_DOCS = {
       '五子棋 15×15 人机、计算器新键位（◀▶左右、○上、×下、▭确认、长按▭清除）。',
       '今日天气 + WiFi 自动对时：网页保存 WiFi（支持自动扫描选择或手动填写），开机/解锁后自动联网；1.6.19 修复 2.4GHz 12/13 信道、WPA/WPA2 混合路由、蓝牙占用内存导致连不上，并区分密码错误/未找到 WiFi 提示。',
       '设置 → 全刷频率可调：每 10/20/50/100/200 次局刷或关闭（仅手动全刷），减少频繁全刷对屏幕的损耗。',
+      '闹钟：亮屏/阅读/充电/蓝牙连接时也会到点响铃，设置自动保存；深睡到点唤醒响铃。',
       '移除推箱子与猜数字；包含 1.6.6 字库崩溃修复、1.6.12 启动内存修复、1.6.14 BLE 路由修复。',
     ],
     pros: [

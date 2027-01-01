@@ -897,6 +897,10 @@ void mp_extra_key(uint8_t key, bool is_long)
         } else if (key == KEY_FUNC) {
             (void)mp_settings_save();
         }
+        if (key == KEY_PREV || key == KEY_NEXT || key == KEY_OK ||
+            key == KEY_MENU || key == KEY_FUNC) {
+            (void)mp_settings_save();
+        }
         break;
     case MP_EX_2048:
         if (key == KEY_PREV) g2048_move(0);
@@ -1359,7 +1363,7 @@ static void render_alarm(uint8_t *fb, const mp_ui_state_t *st)
             mp_utf8_draw_px(fb, x, 80, k_f[i], 12, 44, 1);
         }
     }
-    ex_hint(fb, "[◀▶]选择 [○]加 [×]减 [▭]保存");
+    ex_hint(fb, "[◀▶]选择 [○]加 [×]减 自动保存");
 }
 
 static void render_2048(uint8_t *fb, const mp_ui_state_t *st)

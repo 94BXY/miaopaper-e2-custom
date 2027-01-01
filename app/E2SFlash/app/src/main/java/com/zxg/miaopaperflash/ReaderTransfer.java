@@ -303,7 +303,7 @@ final class ReaderTransfer {
             s.writeMain(new byte[]{(byte) OP_PROBE_STOCK_INFO}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] infoAck = s.awaitNotify(OP_PROBE_STOCK_INFO, 5_000);
             if (infoAck == null || infoAck.length < 26 || (infoAck[1] & 0xFF) != ST_OK) {
-                throw new IOException("原厂槽信息读取失败（请确认已刷入 1.4.0+ 固件）");
+                throw new IOException("原厂槽信息读取失败（请确认设备固件版本满足要求）");
             }
             long addr = ((infoAck[2] & 0xFFL) << 24) | ((infoAck[3] & 0xFFL) << 16)
                     | ((infoAck[4] & 0xFFL) << 8) | (infoAck[5] & 0xFFL);
@@ -425,7 +425,7 @@ final class ReaderTransfer {
             s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] ack = s.awaitNotify(OP_SD_FILE_BEGIN, 5_000);
             if (ack == null || ack.length < 2 || (ack[1] & 0xFF) != ST_OK) {
-                throw new IOException("设备拒绝接收文件（请确认已刷入 v1.5.1+ 固件）");
+                throw new IOException("设备拒绝接收文件（请确认设备固件版本满足要求）");
             }
 
             int total = data.length;

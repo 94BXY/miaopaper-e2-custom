@@ -23,7 +23,7 @@
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="E2/E2S 工具箱"
+        android:label="墨水屏阅读器"
         android:theme="@style/Theme.E2S">
         <activity
             android:name=".MainActivity"
