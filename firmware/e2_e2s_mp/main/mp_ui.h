@@ -64,7 +64,7 @@
 #define MP_LIST_TOP 20                /* 第 0 行顶；4 行块在 19..103 内居中 */
 #define MP_LIST_STEP 21               /* 20 px 高亮条 + 1 px 间距 */
 #define MP_LIST_ROWS 4                /* 列表可见 4 行 */
-#define MP_UI_ROW_CAP 5               /* 视图模型行容量（BOOK_INFO 5 按钮） */
+#define MP_UI_ROW_CAP 6               /* 视图模型行容量（BOOK_INFO 6 按钮） */
 #define MP_SEL_RULE_W 16              /* 兼容旧函数原型保留 */
 #define MP_SEL_RULE_H 1
 #define MP_SEL_RULE_DY 18
@@ -117,7 +117,7 @@
 #define MP_INFO_BTN_TOP 47
 #define MP_INFO_ACT_TOP 37
 #define MP_INFO_ACT_STEP 17
-#define MP_INFO_ACT_ROWS 5
+#define MP_INFO_ACT_ROWS 6
 
 /* JUMP / TIME_SET：布局常量。 */
 #define MP_BIG_VALUE_BASE 74          /* 兼容旧宏保留 */
@@ -181,6 +181,10 @@ typedef enum {
     MP_SCREEN_MUSIC_PLAY, /* 音乐：纯静态零动图省电播放页 */
     MP_SCREEN_WP_SETTING, /* 设置 -> 壁纸设定（3槽） */
     MP_SCREEN_CLOCK_SETTING, /* 设置 -> 时间样式（5款表盘） */
+    MP_SCREEN_TOOLBOX,    /* 主桌面「工具箱」 */
+    MP_SCREEN_POMODORO,   /* 番茄钟 */
+    MP_SCREEN_CALCULATOR, /* 计算器 */
+    MP_SCREEN_EXTRA,      /* 扩展应用（工具/游戏/休闲/诗书/闹钟） */
     MP_SCREEN_COUNT
 } mp_screen_t;
 
@@ -286,6 +290,10 @@ typedef struct {
 
     /* --- charging popup --- */
     uint8_t charge_popup;       /* 1 = 居中叠加充电提示浮窗（插入充电器 5 秒自动消失） */
+
+    /* --- toast（临时提示浮层，由 app 定时清除） --- */
+    uint8_t toast_on;
+    const char *toast_text;     /* UTF-8；NULL/空串不画 */
 
     /* 1 = 不画底栏（恢复成功页 / 时间设置完成页）。 */
     uint8_t hide_hints;

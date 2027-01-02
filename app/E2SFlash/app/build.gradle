@@ -10,6 +10,10 @@ if (keystorePropsFile.exists()) {
     keystorePropsFile.withInputStream { keystoreProps.load(it) }
 }
 
+// 手表版：./gradlew assembleRelease -Pwatch=true
+// 手表没有系统文件选择器，改用 App 内固件选择（联网下载固件）。
+def watchBuild = (project.findProperty('watch') ?: 'false').toString().toLowerCase() == 'true'
+
 android {
     namespace 'com.zxg.miaopaperflash'
     compileSdk 36
@@ -18,8 +22,10 @@ android {
         applicationId "com.zxg.miaopaperflash"
         minSdk 26
         targetSdk 34
-        versionCode 44
-        versionName "1.5.4-custom"
+        versionCode 49
+        versionName watchBuild ? "1.7.2-watch" : "1.7.2"
+        resValue "string", "app_name", watchBuild ? "墨水屏阅读器手表版" : "墨水屏阅读器"
+        resValue "string", "watch_build", watchBuild ? "1" : "0"
     }
     signingConfigs {
         release {
@@ -37,6 +43,7 @@ android {
     }
     buildFeatures {
         compose true
+        resValues true
     }
     buildTypes {
         release {

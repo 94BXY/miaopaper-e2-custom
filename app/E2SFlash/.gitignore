@@ -1,6 +1,7 @@
 # 本地构建产物与隐私签名配置
 keystore/
 keystore.properties
+*.keystore
 local.properties
 build/
 app/build/

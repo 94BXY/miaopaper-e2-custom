@@ -149,3 +149,32 @@ void mp_clock_hw_ensure_rc_fast_for_sleep(void)
     switch_slow_clk_preserve_wall(SOC_RTC_SLOW_CLK_SRC_RC_FAST_D256,
                                   MP_SLOW_CLK_CAL_CYCLES);
 }
+
+void mp_clock_hw_recalibrate(void)
+{
+    soc_rtc_slow_clk_src_t cur = rtc_clk_slow_src_get();
+    if (cur == SOC_RTC_SLOW_CLK_SRC_XTAL32K) {
+        return;   /* 外部晶振本身稳定，无需重校 */
+    }
+    uint32_t old_cal = esp_clk_slowclk_cal_get();
+    uint32_t new_cal = rtc_clk_cal(CLK_CAL_RTC_SLOW, MP_SLOW_CLK_CAL_CYCLES);
+    if (new_cal == 0u) {
+        return;
+    }
+    /* 与旧校准偏差超过 25% 时再测一次，避免偶发测量毛刺把走时带偏。 */
+    if (old_cal != 0u) {
+        uint32_t tol = old_cal / 4u;
+        if (new_cal > old_cal + tol || new_cal + tol < old_cal) {
+            uint32_t retry = rtc_clk_cal(CLK_CAL_RTC_SLOW, MP_SLOW_CLK_CAL_CYCLES);
+            if (retry == 0u) {
+                return;
+            }
+            new_cal = retry;
+        }
+    }
+    if (new_cal == old_cal) {
+        return;
+    }
+    /* SOC_RTC_MEM_SUPPORTED 下会先用旧校准结算已走过的 ticks 再写入新值，墙钟保持连续。 */
+    esp_clk_slowclk_cal_set(new_cal);
+}

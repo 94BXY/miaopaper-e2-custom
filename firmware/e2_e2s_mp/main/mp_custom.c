@@ -13,11 +13,13 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_ota_ops.h"
 #include "esp_partition.h"
 #include "freertos/FreeRTOS.h"
@@ -25,10 +27,170 @@
 #include "mp_ble.h"
 #endif
 
+#ifndef MP_ST_SD_WRITE
+#define MP_ST_SD_WRITE 0xFCu
+#endif
+
+/* 上传写缓冲 8 KiB 改成按需堆分配：原来常驻 BSS 会压掉内部堆，
+ * 导致测速借不到连续 91 KB 工作区。上传开始时申请，结束/取消即释放。 */
+static uint8_t *s_up_buf;
+
+/* 通用 SD 媒体上传会话（BLE 0x65..0x67 与 WiFi HTTP 共用）。
+ * 同一时刻只允许一个会话：上层（mp_app）用 uploading 标志互斥。 */
+static FILE *s_up_fp;
+static uint32_t s_up_buf_len;
+static char s_up_tmp[128];
+static char s_up_dst[128];
+static uint32_t s_up_total;
+static uint32_t s_up_written;
+static uint32_t s_up_last_ack;
+
+#define UP_ST_OK       0x00u
+#define UP_ST_BAD_PARAM 0xFDu
+#define UP_ST_BUSY     0xFEu
+#define UP_ST_SD_WRITE 0xFCu
+
+static void up_diag(const char *stage, uint8_t st, uint32_t total, uint32_t written);
+
+/* 开启一次媒体上传：dir_id 0=/sdcard/music 1=/sdcard/vocab 2=/sdcard/vocab_audio 3=/sdcard/mp/tts。
+ * 返回 UP_ST_*（0 成功）。 */
+int mp_custom_up_begin(uint8_t dir_id, uint32_t total, const char *name)
+{
+    if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
+    if (s_up_buf == NULL) {
+        s_up_buf = (uint8_t *)heap_caps_malloc(8192, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+        if (s_up_buf == NULL) return UP_ST_BUSY;
+    }
+    s_up_buf_len = 0;
+    s_up_written = 0;
+    s_up_last_ack = 0;
+    s_up_total = total;
+    s_up_tmp[0] = '\0';
+    s_up_dst[0] = '\0';
+
+    const char *dir = (dir_id == 0u) ? "/sdcard/music"
+                    : (dir_id == 1u) ? "/sdcard/vocab"
+                    : (dir_id == 2u) ? "/sdcard/vocab_audio"
+                    : (dir_id == 3u) ? "/sdcard/mp/tts" : NULL;
+    if (!dir || !name) return UP_ST_BAD_PARAM;
+    size_t nlen = strlen(name);
+    if (nlen == 0u || nlen > 48u) return UP_ST_BAD_PARAM;
+
+    char safe[52];
+    size_t si = 0;
+    for (size_t i = 0; i < nlen && si < 48u; i++) {
+        char c = name[i];
+        if (c == '/' || c == '\\' || c == ':' || c == '\0') c = '_';
+        safe[si++] = c;
+    }
+    safe[si] = '\0';
+    if (strstr(safe, "..") != NULL) return UP_ST_BAD_PARAM;
+
+    if (dir_id == 3u) { (void)mkdir("/sdcard/mp", 0775); (void)mkdir("/sdcard/mp/tts", 0775); }
+    (void)mkdir(dir, 0775);
+    snprintf(s_up_dst, sizeof(s_up_dst), "%s/%s", dir, safe);
+    snprintf(s_up_tmp, sizeof(s_up_tmp), "%s/.up.tmp", dir);
+    s_up_fp = fopen(s_up_tmp, "wb");
+    if (!s_up_fp) {
+        up_diag("begin_sd", UP_ST_SD_WRITE, s_up_total, 0);
+        return UP_ST_SD_WRITE;
+    }
+    up_diag("begin_ok", UP_ST_OK, s_up_total, 0);
+    return UP_ST_OK;
+}
+
+/* 追加一段数据（8 KiB 缓冲攒批落盘）。返回 UP_ST_*。 */
+int mp_custom_up_write(const uint8_t *data, size_t len)
+{
+    if (!s_up_fp || !s_up_buf) return UP_ST_BUSY;
+    if (!data || len == 0) return UP_ST_OK;
+    if (s_up_buf_len + len > 8192u) {
+        if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
+            fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
+            up_diag("data_sd", UP_ST_SD_WRITE, s_up_total, s_up_written);
+            return UP_ST_SD_WRITE;
+        }
+        s_up_buf_len = 0;
+    }
+    memcpy(s_up_buf + s_up_buf_len, data, len);
+    s_up_buf_len += (uint32_t)len;
+    s_up_written += (uint32_t)len;
+    if (s_up_written >= s_up_total && s_up_buf_len > 0u) {
+        if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
+            fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
+            up_diag("data_sd", UP_ST_SD_WRITE, s_up_total, s_up_written);
+            return UP_ST_SD_WRITE;
+        }
+        s_up_buf_len = 0;
+    }
+    return UP_ST_OK;
+}
+
+/* 结束会话：刷空缓冲、落盘重命名并重扫媒体库。written 可为 NULL。 */
+int mp_custom_up_end(uint32_t *written)
+{
+    uint8_t end_st = UP_ST_OK;
+    if (s_up_fp) {
+        if (s_up_buf_len > 0u) {
+            (void)fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp);
+            s_up_buf_len = 0;
+        }
+        fflush(s_up_fp);
+        fclose(s_up_fp);
+        s_up_fp = NULL;
+        (void)remove(s_up_dst);
+        if (rename(s_up_tmp, s_up_dst) != 0) {
+            end_st = UP_ST_SD_WRITE;
+            up_diag("end_rename", end_st, s_up_total, s_up_written);
+        }
+    }
+    if (s_up_buf) { heap_caps_free(s_up_buf); s_up_buf = NULL; }
+    if (written) *written = s_up_written;
+    mp_custom_rescan_media();
+    if (end_st == UP_ST_OK) up_diag("end_ok", UP_ST_OK, s_up_total, s_up_written);
+    return end_st;
+}
+
+/* 取消会话：关闭并删除临时文件，不重扫。 */
+void mp_custom_up_abort(void)
+{
+    if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
+    s_up_buf_len = 0;
+    if (s_up_buf) { heap_caps_free(s_up_buf); s_up_buf = NULL; }
+    if (s_up_tmp[0] != '\0') (void)remove(s_up_tmp);
+}
+
+/* 上传诊断：每次 0x65/0x67 的成败与堆状态落一行文本，APP 用 0x6C 回读。
+ * 若上传失败后这里没有新记录，说明 0x65 根本没进处理函数（链路/无响应）。 */
+static void up_diag(const char *stage, uint8_t st, uint32_t total, uint32_t written)
+{
+#ifdef ESP_PLATFORM
+    uint32_t freeb = heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    uint32_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+#else
+    uint32_t freeb = 0, big = 0;
+#endif
+    const char *path = "/sdcard/mp/updiag.txt";
+    (void)mkdir("/sdcard/mp", 0775);
+    FILE *fp = fopen(path, "a");
+    if (!fp) return;
+    if (ftell(fp) > 4096) {           /* 只保留最近一段，避免长期上传把日志撑大 */
+        fclose(fp);
+        fp = fopen(path, "w");
+        if (!fp) return;
+    }
+    fprintf(fp, "%s st=%02X total=%u written=%u heap_free=%u heap_big=%u\n",
+            stage, st, (unsigned)total, (unsigned)written,
+            (unsigned)freeb, (unsigned)big);
+    fclose(fp);
+}
+
 #include "gfx.h"
+#include "input.h"
 #include "mp_audio.h"
 #include "mp_font.h"
 #include "mp_store.h"
+#include "rc_common.h"
 
 mp_custom_state_t mp_custom;
 
@@ -367,8 +529,13 @@ static uint8_t load_vocab_stock_dir(const char *dir_path)
 
     FILE *fp = fopen(fpath, "rb");
     if (!fp) return 0;
-    static uint8_t s_scan_buf[16384];
-    size_t got = fread(s_scan_buf, 1, sizeof(s_scan_buf) - 1u, fp);
+    /* 16 KB 扫描缓冲临时向堆借（用完即还），不常驻 .bss 占 RAM */
+    uint8_t *s_scan_buf = (uint8_t *)malloc(16384);
+    if (!s_scan_buf) {
+        fclose(fp);
+        return 0;
+    }
+    size_t got = fread(s_scan_buf, 1, 16384 - 1u, fp);
     fclose(fp);
     s_scan_buf[got] = 0;
 
@@ -417,6 +584,7 @@ static uint8_t load_vocab_stock_dir(const char *dir_path)
         s_dyn_cnt++;
         i = ze;
     }
+    free(s_scan_buf);
     return s_dyn_cnt;
 }
 
@@ -443,9 +611,8 @@ static const char *const k_music_modes[3] = {
 };
 
 static const char *const k_wp_names[MP_WP_SLOT_COUNT] = {
-    "远山落日",
-    "水墨波纹",
-    "静心书签",
+    "远山落日", "水墨波纹", "静心书签", "星夜点阵", "竹林清风",
+    "海浪波纹", "几何格纹", "晨雾山影", "落叶斑驳", "极简条纹",
 };
 
 /* ================================================================== *
@@ -641,6 +808,10 @@ void mp_custom_init(void)
     memset(&mp_custom, 0, sizeof(mp_custom));
     mp_custom.music_volume = 70;
     mp_custom.lock_prev_screen = MP_SCREEN_HOME;
+    mp_custom.pomo_focus_min = 25;
+    mp_custom.pomo_remaining_ms = 25u * 60u * 1000u;
+    mp_custom.pomo_last_sec = 0xFFFFu;
+    mp_custom.calc_input[0] = '0';
 }
 
 const char *mp_custom_clock_name(uint8_t style)
@@ -650,8 +821,10 @@ const char *mp_custom_clock_name(uint8_t style)
 
 const char *mp_custom_font_label(uint8_t px)
 {
-    if (px == 10u) return "微字 10px";
+    if (px == 10u) return "超小 10px";
     if (px == 12u) return "小字 12px";
+    if (px == 14u) return "中小 14px";
+    if (px == 16u) return "原装 16px";
     return "中小 14px";
 }
 
@@ -703,13 +876,54 @@ uint8_t mp_custom_music_count(void)
     return (uint8_t)(s_sd_music_cnt + visible_builtin_count());
 }
 
+/* 音乐断点续播：/sdcard/music/.resume 记录 {idx, pos_ms u32 LE} */
+static uint8_t s_resume_idx;
+static uint32_t s_resume_ms;
+
+void mp_custom_music_resume_restore(void)
+{
+    FILE *fp = fopen("/sdcard/music/.resume", "rb");
+    if (!fp) return;
+    uint8_t b[5];
+    if (fread(b, 1, 5, fp) == 5) {
+        s_resume_idx = b[0];
+        s_resume_ms = (uint32_t)b[1] | ((uint32_t)b[2] << 8) |
+                      ((uint32_t)b[3] << 16) | ((uint32_t)b[4] << 24);
+        uint8_t total = mp_custom_music_count();
+        if (total > 0u && s_resume_idx < total) {
+            mp_custom.music_idx = s_resume_idx;
+            mp_custom.music_sel = s_resume_idx;
+        }
+    }
+    fclose(fp);
+}
+
+void mp_custom_music_resume_save(void)
+{
+    s_resume_idx = mp_custom.music_idx;
+    s_resume_ms = mp_audio_pos_ms();
+    (void)mkdir("/sdcard/music", 0775);
+    FILE *fp = fopen("/sdcard/music/.resume", "wb");
+    if (!fp) return;
+    uint8_t b[5];
+    b[0] = s_resume_idx;
+    b[1] = (uint8_t)(s_resume_ms);
+    b[2] = (uint8_t)(s_resume_ms >> 8);
+    b[3] = (uint8_t)(s_resume_ms >> 16);
+    b[4] = (uint8_t)(s_resume_ms >> 24);
+    (void)fwrite(b, 1, 5, fp);
+    fclose(fp);
+}
+
 void mp_custom_music_play_idx(uint8_t idx)
 {
     uint8_t total = mp_custom_music_count();
     if (total == 0) return;
     idx %= total;
     if (idx < s_sd_music_cnt) {
-        (void)mp_audio_play_wav(s_sd_music[idx].path, true);
+        uint32_t start = (idx == s_resume_idx) ? s_resume_ms : 0u;
+        (void)mp_audio_play_wav_at(s_sd_music[idx].path, true, start);
+        s_resume_ms = 0;
     } else {
         uint8_t bi = visible_builtin_orig_idx((uint8_t)(idx - s_sd_music_cnt));
         (void)mp_audio_play_melody(bi, true);
@@ -877,14 +1091,12 @@ void mp_custom_render_home(uint8_t *fb, const mp_ui_state_t *st, uint16_t book_c
              (unsigned)(st->day ? st->day : 1), k_wk[wk]);
     draw_simple_status(fb, st, left, NULL, true);
 
-    static const char *const k_titles[4] = { "单词", "小说", "音乐", "设置" };
+    static const char *const k_titles[4] = { "工具箱", "小说", "音乐", "设置" };
     char subs[4][16];
-    uint8_t wc = mp_custom_vocab_wrong_count();
-    if (wc > 0) snprintf(subs[0], sizeof(subs[0]), "生词%u", (unsigned)wc);
-    else snprintf(subs[0], sizeof(subs[0]), "%u词书", (unsigned)VOCAB_BOOK_COUNT);
+    snprintf(subs[0], sizeof(subs[0]), "学习工具");
     snprintf(subs[1], sizeof(subs[1]), "%u本书", (unsigned)book_count);
     snprintf(subs[2], sizeof(subs[2]), "%s", mp_custom.music_playing ? "播放中" : "3首歌");
-    snprintf(subs[3], sizeof(subs[3]), "壁纸%u", (unsigned)(mp_settings.active_wp_slot % 3u) + 1u);
+    snprintf(subs[3], sizeof(subs[3]), "壁纸%u", (unsigned)(mp_settings.active_wp_slot % MP_WP_SLOT_COUNT) + 1u);
 
     const int pos[4] = { 7, 67, 127, 187 };
     for (int i = 0; i < 4; i++) {
@@ -1287,7 +1499,7 @@ static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
                 if (ink) gfx_px(fb, x, y, 1);
             }
         }
-    } else {
+    } else if (slot == 2u) {
         /* 槽 3：静心书签 */
         gfx_rect(fb, 0, 0, MP_FB_W, 5, 1);
         gfx_rect(fb, 0, MP_FB_H - 5, MP_FB_W, 5, 1);
@@ -1296,6 +1508,59 @@ static void draw_builtin_wp(uint8_t *fb, uint8_t slot)
         gfx_frame(fb, 9, 9, MP_FB_W - 18, MP_FB_H - 18, 1);
         mp_utf8_draw_center_px(fb, 36, "开卷有益 · 静心阅读", 16, 1);
         mp_utf8_draw_center_px(fb, 68, "Paperang E2 Pocket", 12, 1);
+    } else {
+        /* 槽 4..10：程序化生成的 7 款简洁纹样（零字库、零额外 Flash） */
+        uint8_t k = (uint8_t)(slot - 3u);   /* 0..6 */
+        for (int y = 0; y < MP_FB_H; y++) {
+            for (int x = 0; x < MP_FB_W; x++) {
+                int ink = 0;
+                switch (k) {
+                case 0: /* 星夜点阵 */
+                    ink = (((x * 7 + y * 13) % 31) == 0) || (((x * 3 + y * 5) % 47) == 0);
+                    if ((x - 200) * (x - 200) + (y - 28) * (y - 28) < 300) ink = 1;
+                    break;
+                case 1: /* 竹林清风 */
+                    ink = ((x % 23) < 2) || (((y + (x / 23) * 11) % 40) < 2);
+                    break;
+                case 2: /* 海浪波纹 */
+                    ink = ((y + ((x * x) / 90)) % 18) < 3;
+                    break;
+                case 3: /* 几何格纹 */
+                    ink = ((x / 12 + y / 12) & 1) && (((x % 12) == 0) || ((y % 12) == 0));
+                    break;
+                case 4: /* 晨雾山影 */
+                    ink = (y > 70 + ((x * 5) % 23) && y < 96 + ((x * 3) % 17));
+                    if (y > 100) ink = ((x + y) & 1);
+                    break;
+                case 5: /* 落叶斑驳 */
+                    ink = ((((x + y * 2) % 37) < 4) && (((x * 3 + y) % 29) < 6));
+                    break;
+                default: /* 极简条纹 */
+                    ink = ((y % 9) < 3);
+                    break;
+                }
+                if (ink) gfx_px(fb, x, y, 1);
+            }
+        }
+        if (k == 0 || k == 4) {
+            rrect_fill(fb, 6, 96, 238, 21, 0);
+            rrect_frame(fb, 6, 96, 238, 21, 1);
+            mp_utf8_draw_px(fb, 12, 100, k_wp_names[slot % MP_WP_SLOT_COUNT], 12, 220, 1);
+        }
+    }
+}
+
+/* 锁屏壁纸轮换：按设置 固定/顺序/随机 选择本次锁屏显示的槽位。 */
+void mp_custom_wp_rotate(void)
+{
+    uint8_t mode = mp_settings.wp_mode;
+    if (mode == MP_WP_MODE_SEQ) {
+        mp_settings.active_wp_slot =
+            (uint8_t)((mp_settings.active_wp_slot + 1u) % MP_WP_SLOT_COUNT);
+    } else if (mode == MP_WP_MODE_RAND) {
+        uint32_t r = rc_now_ms() * 2654435761u;
+        r ^= r >> 13;
+        mp_settings.active_wp_slot = (uint8_t)(r % MP_WP_SLOT_COUNT);
     }
 }
 
@@ -1328,8 +1593,8 @@ void mp_custom_render_wp_setting(uint8_t *fb, const mp_ui_state_t *st,
     rrect_frame(fb, 6, 98, 238, 21, 1);
     bool active = (mp_settings.active_wp_slot == slot);
     char info[64];
-    snprintf(info, sizeof(info), "壁纸%u/3:%s%s ◀▶换 ○启用",
-             (unsigned)(slot + 1u),
+    snprintf(info, sizeof(info), "壁纸%u/%u:%s%s ◀▶换 ○启用",
+             (unsigned)(slot + 1u), (unsigned)MP_WP_SLOT_COUNT,
              slot_valid ? "自定义图" : k_wp_names[slot],
              active ? "[当前]" : "");
     mp_utf8_draw_px(fb, 10, 103, info, 12, 230, 1);
@@ -1504,6 +1769,11 @@ static void render_clock_face(uint8_t *fb, const mp_ui_state_t *st,
 void mp_custom_render_clock_setting(uint8_t *fb, const mp_ui_state_t *st,
                                     const uint8_t *wp_img, bool wp_valid)
 {
+    if (mp_custom.clock_plain) {
+        /* 隐藏时钟（○+× 长按进入）：只画固定表盘，无标题/提示/切换控件 */
+        render_clock_face(fb, st, mp_settings.clock_style, false, wp_img, wp_valid);
+        return;
+    }
     uint8_t s = mp_custom.clock_preview_style % MP_CLOCK_STYLE_COUNT;
     render_clock_face(fb, st, s, true, wp_img, wp_valid);
     rrect_fill(fb, 4, 99, 242, 21, 0);
@@ -1622,6 +1892,50 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         return 0;
     }
 #endif
+    if (op == 0x68u || op == 0x69u || op == 0x6Au || op == 0x6Bu || op == 0x6Cu) {
+        /* 只读回传小文件：
+         *   0x68 → /sdcard/mp/bench.txt   （测速结果，文本）
+         *   0x69 → /sdcard/mp/ttsdump.raw （测速时引擎输出 PCM，int16 小端）
+         *   0x6A → /sdcard/mp/ttsplay.raw （朗读时送给 I2S 的 PCM，含重采样）
+         *   0x6B → /sdcard/mp/ttsdiag.txt （朗读/音频链路诊断日志，文本）
+         *   0x6C → /sdcard/mp/updiag.txt  （上传成败与堆状态诊断，文本）
+         * 请求 [off u32 BE][len u8 <= 200]
+         * 应答 [op][0x00][total u32 BE][data] */
+        if (len < 5u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+        uint32_t off = ((uint32_t)data[0] << 24) | ((uint32_t)data[1] << 16) |
+                       ((uint32_t)data[2] << 8) | (uint32_t)data[3];
+        uint8_t rlen = data[4];
+        if (rlen == 0u || rlen > 200u) rlen = 200u;
+        if ((uint16_t)(rlen + 6u) > resp_cap) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
+        const char *path = (op == 0x68u) ? "/sdcard/mp/bench.txt"
+                         : (op == 0x69u) ? "/sdcard/mp/ttsdump.raw"
+                         : (op == 0x6Au) ? "/sdcard/mp/ttsplay.raw"
+                         : (op == 0x6Bu) ? "/sdcard/mp/ttsdiag.txt"
+                                         : "/sdcard/mp/updiag.txt";
+        FILE *fp = fopen(path, "rb");
+        if (!fp) { resp[0] = op; resp[1] = 0xFF; *resp_len = 2; return 0; }
+        if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); resp[0] = op; resp[1] = 0xFF; *resp_len = 2; return 0; }
+        long total = ftell(fp);
+        if (total < 0) total = 0;
+        if (total > (long)0xFFFFFF) total = 0xFFFFFF;
+        size_t got = 0;
+        if (off < (uint32_t)total) {
+            uint32_t avail = (uint32_t)total - off;
+            if ((uint32_t)rlen > avail) rlen = (uint8_t)avail;
+            if (fseek(fp, (long)off, SEEK_SET) == 0) {
+                got = fread(resp + 6, 1, rlen, fp);
+            }
+        }
+        fclose(fp);
+        resp[0] = op;
+        resp[1] = 0x00u;
+        resp[2] = (uint8_t)((uint32_t)total >> 24);
+        resp[3] = (uint8_t)((uint32_t)total >> 16);
+        resp[4] = (uint8_t)((uint32_t)total >> 8);
+        resp[5] = (uint8_t)((uint32_t)total);
+        *resp_len = (uint16_t)(6u + got);
+        return 0;
+    }
     if (op == 0x62u) {
         /* 只读列出 /sdcard/bk 文件名清单（以 '\n' 分隔，最多 200 B） */
         DIR *d = opendir("/sdcard/bk");
@@ -1647,48 +1961,23 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         return 0;
     }
 
-    /* 0x65..0x67：通用 SD 卡媒体高速上传（8 KiB RAM 写缓冲，0=/sdcard/music, 1=/sdcard/vocab, 2=/sdcard/vocab_audio） */
+    /* 0x65..0x67：通用 SD 卡媒体高速上传（与 WiFi HTTP 共用 mp_custom_up_* 会话） */
     {
-        static FILE *s_up_fp;
-        static uint8_t s_up_buf[8192];
-        static uint32_t s_up_buf_len;
-        static char s_up_tmp[128];
-        static char s_up_dst[128];
-        static uint32_t s_up_total;
-        static uint32_t s_up_written;
-        static uint32_t s_up_last_ack;
-
         if (op == 0x65u) {
             /* [dir_id u8][total u32 BE][filename 1..48B] */
-            if (s_up_fp) { fclose(s_up_fp); s_up_fp = NULL; }
-            s_up_buf_len = 0;
             if (len < 6u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
             uint8_t dir_id = data[0];
-            const char *dir = (dir_id == 0u) ? "/sdcard/music"
-                            : (dir_id == 1u) ? "/sdcard/vocab"
-                            : (dir_id == 2u) ? "/sdcard/vocab_audio" : NULL;
-            if (!dir) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
-            s_up_total = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
-                         ((uint32_t)data[3] << 8)  | (uint32_t)data[4];
+            uint32_t total = ((uint32_t)data[1] << 24) | ((uint32_t)data[2] << 16) |
+                             ((uint32_t)data[3] << 8)  | (uint32_t)data[4];
             size_t nlen = (size_t)(len - 5u);
             if (nlen == 0 || nlen > 48u) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
-            char safe[52];
-            size_t si = 0;
-            for (size_t i = 0; i < nlen && si < 48u; i++) {
-                char c = (char)data[5u + i];
-                if (c == '/' || c == '\\' || c == ':' || c == '\0') c = '_';
-                safe[si++] = c;
+            char name[52];
+            memcpy(name, data + 5u, nlen);
+            name[nlen] = '\0';
+            int brc = mp_custom_up_begin(dir_id, total, name);
+            if (brc != UP_ST_OK) {
+                resp[0] = op; resp[1] = (uint8_t)brc; *resp_len = 2; return 0;
             }
-            safe[si] = '\0';
-            if (strstr(safe, "..") != NULL) { resp[0] = op; resp[1] = 0xFD; *resp_len = 2; return 0; }
-
-            (void)mkdir(dir, 0775);
-            snprintf(s_up_dst, sizeof(s_up_dst), "%s/%s", dir, safe);
-            snprintf(s_up_tmp, sizeof(s_up_tmp), "%s/.up.tmp", dir);
-            s_up_fp = fopen(s_up_tmp, "wb");
-            if (!s_up_fp) { resp[0] = op; resp[1] = 0xFF; *resp_len = 2; return 0; }
-            s_up_written = 0;
-            s_up_last_ack = 0;
 #ifdef ESP_PLATFORM
             mp_ble_set_upload_active(1);
 #endif
@@ -1701,24 +1990,10 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
             /* [seq u16 BE][data 1..243B]：先写入 8 KiB RAM 缓冲，攒满再批量落盘 SD 卡 */
             if (!s_up_fp || len <= 2u) { resp[0] = op; resp[1] = 0xFE; *resp_len = 2; return 0; }
             size_t dlen = (size_t)(len - 2u);
-            if (s_up_buf_len + dlen > sizeof(s_up_buf)) {
-                if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
-                    fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
-                    resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
-                    return 0;
-                }
-                s_up_buf_len = 0;
-            }
-            memcpy(s_up_buf + s_up_buf_len, data + 2u, dlen);
-            s_up_buf_len += (uint32_t)dlen;
-            s_up_written += (uint32_t)dlen;
-            if (s_up_written >= s_up_total && s_up_buf_len > 0u) {
-                if (fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp) != s_up_buf_len) {
-                    fclose(s_up_fp); s_up_fp = NULL; s_up_buf_len = 0;
-                    resp[0] = op; resp[1] = 0xFF; *resp_len = 2;
-                    return 0;
-                }
-                s_up_buf_len = 0;
+            int wrc = mp_custom_up_write(data + 2u, dlen);
+            if (wrc != UP_ST_OK) {
+                resp[0] = op; resp[1] = (uint8_t)wrc; *resp_len = 2;
+                return 0;
             }
             if ((s_up_written - s_up_last_ack) >= 4096u || s_up_written >= s_up_total) {
                 s_up_last_ack = s_up_written;
@@ -1736,27 +2011,17 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
         }
         if (op == 0x67u) {
             /* 结束上传：刷空剩余 RAM 缓冲、落盘重命名并重扫 SD 曲库/词书 */
-            if (s_up_fp) {
-                if (s_up_buf_len > 0u) {
-                    (void)fwrite(s_up_buf, 1, s_up_buf_len, s_up_fp);
-                    s_up_buf_len = 0;
-                }
-                fflush(s_up_fp);
-                fclose(s_up_fp);
-                s_up_fp = NULL;
-                (void)remove(s_up_dst);
-                (void)rename(s_up_tmp, s_up_dst);
-            }
+            uint32_t written = s_up_written;
+            uint8_t end_st = (uint8_t)mp_custom_up_end(&written);
 #ifdef ESP_PLATFORM
             mp_ble_set_upload_active(0);
 #endif
-            mp_custom_rescan_media();
             resp[0] = op;
-            resp[1] = 0x00;
-            resp[2] = (uint8_t)(s_up_written >> 24);
-            resp[3] = (uint8_t)(s_up_written >> 16);
-            resp[4] = (uint8_t)(s_up_written >> 8);
-            resp[5] = (uint8_t)(s_up_written);
+            resp[1] = end_st;
+            resp[2] = (uint8_t)(written >> 24);
+            resp[3] = (uint8_t)(written >> 16);
+            resp[4] = (uint8_t)(written >> 8);
+            resp[5] = (uint8_t)(written);
             *resp_len = 6;
             return 0;
         }
@@ -1764,4 +2029,326 @@ int mp_custom_ble_probe(uint8_t op, const uint8_t *data, uint8_t len,
 
     (void)data; (void)len;
     return -1;
+}
+
+void mp_custom_render_toolbox(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "工具箱", NULL, true);
+    static const char *const k_items[24] = {
+        "单词", "番茄钟", "计算器",
+        "倒计时", "秒表", "万年历", "设备信息", "闹钟",
+        "2048", "扫雷", "五子棋", "中国象棋", "围棋",
+        "答案之书", "抽签", "掷硬币", "掷骰子", "猜谜语", "脑筋急转弯",
+        "名人名言", "每日一句", "唐诗宋词", "历史上的今天", "今日天气",
+    };
+    static const char *const k_subs[24] = {
+        "背单词 / 词书", "专注计时", "五键计算器",
+        "专注倒计时", "毫秒秒表", "公历月历", "固件与存储", "深睡唤醒",
+        "数字合并", "9x9 扫雷", "15x15 人机", "9x10 双人/联机", "9x9 双人",
+        "随机启示", "求签", "正反随机", "1-6 点", "谜语问答", "趣味问答",
+        "名家箴言", "每日一言", "诗词赏析", "今日回眸", "手机推送",
+    };
+    const int total = 24;
+    int sel = mp_custom.toolbox_sel % total;
+    int scroll = sel - 1;
+    if (scroll < 0) scroll = 0;
+    if (scroll > total - 4) scroll = total - 4;
+    for (int row = 0; row < 4; row++) {
+        int i = scroll + row;
+        int y = 22 + row * 20;
+        bool s = (sel == i);
+        if (s) {
+            rrect_fill(fb, 8, y, 234, 18, 1);
+        } else {
+            rrect_frame(fb, 8, y, 234, 18, 1);
+        }
+        int fg = s ? 0 : 1;
+        mp_utf8_draw_px(fb, 16, y + 1, k_items[i], 12, 100, fg);
+        int sw = mp_utf8_width_px(k_subs[i], 10);
+        mp_utf8_draw_px(fb, 236 - sw, y + 3, k_subs[i], 10, 100, fg);
+    }
+    char pos[16];
+    snprintf(pos, sizeof(pos), "%d/%d", sel + 1, total);
+    mp_utf8_draw_px(fb, 8, 105, pos, 10, 40, 1);
+    mp_utf8_draw_px(fb, 44, 105, "[◀▶]选择 [○]进入 长按[×]返回", 10, 200, 1);
+}
+
+/* ================================================================== *
+ * 8. 番茄钟 / 计算器（设置菜单进入，五键操作）
+ * ================================================================== */
+static void pomo_reset_phase(void)
+{
+    uint32_t mins = mp_custom.pomo_is_break ? 5u : (uint32_t)mp_custom.pomo_focus_min;
+    mp_custom.pomo_remaining_ms = mins * 60u * 1000u;
+    mp_custom.pomo_last_sec = 0xFFFFu;
+}
+
+void mp_custom_pomo_enter(void)
+{
+    if (mp_custom.pomo_focus_min == 0u) {
+        mp_custom.pomo_focus_min = 25u;
+    }
+    mp_custom.pomo_running = 0;
+    mp_custom.pomo_is_break = 0;
+    pomo_reset_phase();
+    mp_custom.pomo_last_tick_ms = rc_now_ms();
+}
+
+void mp_custom_pomo_key(uint8_t key, bool is_long)
+{
+    (void)is_long;
+    if (key == KEY_OK) {
+        if (mp_custom.pomo_remaining_ms == 0u) {
+            pomo_reset_phase();
+        }
+        mp_custom.pomo_running = mp_custom.pomo_running ? 0u : 1u;
+        mp_custom.pomo_last_tick_ms = rc_now_ms();
+    } else if (key == KEY_FUNC) {
+        /* 胶囊键：重置当前阶段 */
+        mp_custom.pomo_running = 0;
+        pomo_reset_phase();
+    } else if (key == KEY_PREV || key == KEY_NEXT) {
+        static const uint8_t presets[4] = {15u, 25u, 45u, 60u};
+        int idx = 0;
+        for (int i = 0; i < 4; i++) {
+            if (presets[i] == mp_custom.pomo_focus_min) {
+                idx = i;
+                break;
+            }
+        }
+        idx = (idx + ((key == KEY_NEXT) ? 1 : 3)) % 4;
+        mp_custom.pomo_focus_min = presets[idx];
+        if (!mp_custom.pomo_is_break) {
+            mp_custom.pomo_running = 0;
+            pomo_reset_phase();
+        }
+    } else if (key == KEY_MENU) {
+        /* × 短按：清零轮数并回到专注 */
+        mp_custom.pomo_running = 0;
+        mp_custom.pomo_is_break = 0;
+        mp_custom.pomo_done_cnt = 0;
+        pomo_reset_phase();
+    }
+}
+
+bool mp_custom_pomo_tick(uint32_t now_ms)
+{
+    if (!mp_custom.pomo_running) {
+        mp_custom.pomo_last_tick_ms = now_ms;
+        return false;
+    }
+    uint32_t elapsed = now_ms - mp_custom.pomo_last_tick_ms;
+    mp_custom.pomo_last_tick_ms = now_ms;
+    if (elapsed > mp_custom.pomo_remaining_ms) {
+        elapsed = mp_custom.pomo_remaining_ms;
+    }
+    mp_custom.pomo_remaining_ms -= elapsed;
+    if (mp_custom.pomo_remaining_ms == 0u) {
+        if (!mp_custom.pomo_is_break) {
+            mp_custom.pomo_done_cnt++;
+            mp_custom.pomo_is_break = 1;
+        } else {
+            mp_custom.pomo_is_break = 0;
+        }
+        pomo_reset_phase();
+        return true;
+    }
+    uint32_t sec = (mp_custom.pomo_remaining_ms + 999u) / 1000u;
+    if ((uint16_t)sec != mp_custom.pomo_last_sec) {
+        mp_custom.pomo_last_sec = (uint16_t)sec;
+        return true;
+    }
+    return false;
+}
+
+void mp_custom_render_pomodoro(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "番茄钟", NULL, true);
+    uint32_t sec = (mp_custom.pomo_remaining_ms + 999u) / 1000u;
+    char tbuf[12];
+    snprintf(tbuf, sizeof(tbuf), "%02u:%02u",
+             (unsigned)(sec / 60u), (unsigned)(sec % 60u));
+    mp_utf8_draw_center_px(fb, 24, tbuf, 24, 1);
+
+    const char *phase;
+    if (mp_custom.pomo_is_break) {
+        phase = mp_custom.pomo_running ? "休息中" : "休息 已暂停";
+    } else {
+        phase = mp_custom.pomo_running ? "专注中" : "专注 已暂停";
+    }
+    char info[64];
+    snprintf(info, sizeof(info), "%s · 专注%u分 · 完成%u轮",
+             phase, (unsigned)mp_custom.pomo_focus_min,
+             (unsigned)mp_custom.pomo_done_cnt);
+    mp_utf8_draw_center_px(fb, 54, info, 12, 1);
+
+    uint32_t total = (mp_custom.pomo_is_break ? 5u : (uint32_t)mp_custom.pomo_focus_min) *
+                     60u * 1000u;
+    int pct = total ? (int)(((total - mp_custom.pomo_remaining_ms) * 100u) / total) : 0;
+    draw_seg_bar(fb, 25, 73, 200, 10, pct);
+    draw_bottom_hint_str(fb, "[◀▶]时长  [○]开始/暂停  [▭]重置 长按[×]退出");
+}
+
+/* ---- 计算器 ---- */
+static const char k_calc_keys[4][4] = {
+    {'7', '8', '9', '/'},
+    {'4', '5', '6', '*'},
+    {'1', '2', '3', '-'},
+    {'0', 'C', '=', '+'},
+};
+
+static void calc_clear_all(void)
+{
+    mp_custom.calc_has_acc = 0;
+    mp_custom.calc_err = 0;
+    mp_custom.calc_op = 0;
+    mp_custom.calc_acc = 0;
+    mp_custom.calc_input[0] = '0';
+    mp_custom.calc_input[1] = '\0';
+}
+
+void mp_custom_calc_enter(void)
+{
+    mp_custom.calc_row = 0;
+    mp_custom.calc_col = 0;
+    calc_clear_all();
+}
+
+static bool calc_apply(char op, int64_t a, int64_t b, int64_t *out)
+{
+    switch (op) {
+    case '+': *out = a + b; return true;
+    case '-': *out = a - b; return true;
+    case '*': *out = a * b; return true;
+    case '/':
+        if (b == 0) return false;
+        *out = a / b;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void calc_press(char k)
+{
+    if (k >= '0' && k <= '9') {
+        if (mp_custom.calc_err) {
+            calc_clear_all();
+        }
+        size_t len = strlen(mp_custom.calc_input);
+        if (len == 1u && mp_custom.calc_input[0] == '0') {
+            mp_custom.calc_input[0] = k;
+            mp_custom.calc_input[1] = '\0';
+        } else if (len < 9u) {
+            mp_custom.calc_input[len] = k;
+            mp_custom.calc_input[len + 1u] = '\0';
+        }
+        return;
+    }
+    if (k == 'C') {
+        calc_clear_all();
+        return;
+    }
+    if (k == '=') {
+        if (mp_custom.calc_err || !mp_custom.calc_has_acc || mp_custom.calc_op == 0) {
+            return;
+        }
+        int64_t b = strtoll(mp_custom.calc_input, NULL, 10);
+        int64_t r = 0;
+        if (!calc_apply(mp_custom.calc_op, mp_custom.calc_acc, b, &r)) {
+            mp_custom.calc_err = 1;
+            mp_custom.calc_has_acc = 0;
+            mp_custom.calc_op = 0;
+            mp_custom.calc_input[0] = '0';
+            mp_custom.calc_input[1] = '\0';
+            return;
+        }
+        snprintf(mp_custom.calc_input, sizeof(mp_custom.calc_input), "%lld",
+                 (long long)r);
+        mp_custom.calc_acc = r;
+        mp_custom.calc_has_acc = 0;
+        mp_custom.calc_op = 0;
+        return;
+    }
+    /* 运算符 */
+    if (mp_custom.calc_err) {
+        return;
+    }
+    int64_t b = strtoll(mp_custom.calc_input, NULL, 10);
+    if (mp_custom.calc_has_acc && mp_custom.calc_op != 0) {
+        int64_t r = 0;
+        if (!calc_apply(mp_custom.calc_op, mp_custom.calc_acc, b, &r)) {
+            mp_custom.calc_err = 1;
+            mp_custom.calc_has_acc = 0;
+            mp_custom.calc_op = 0;
+            mp_custom.calc_input[0] = '0';
+            mp_custom.calc_input[1] = '\0';
+            return;
+        }
+        mp_custom.calc_acc = r;
+    } else {
+        mp_custom.calc_acc = b;
+    }
+    mp_custom.calc_op = k;
+    mp_custom.calc_has_acc = 1;
+    mp_custom.calc_input[0] = '0';
+    mp_custom.calc_input[1] = '\0';
+}
+
+void mp_custom_calc_key(uint8_t key, bool is_long)
+{
+    /* 键位：◀▶左右 ○上 ×下 ▭确认，长按▭清除。 */
+    if (key == KEY_PREV) {
+        mp_custom.calc_col = (uint8_t)((mp_custom.calc_col + 3u) % 4u);
+    } else if (key == KEY_NEXT) {
+        mp_custom.calc_col = (uint8_t)((mp_custom.calc_col + 1u) % 4u);
+    } else if (key == KEY_OK) {
+        mp_custom.calc_row = (uint8_t)((mp_custom.calc_row + 3u) % 4u);
+    } else if (key == KEY_MENU) {
+        mp_custom.calc_row = (uint8_t)((mp_custom.calc_row + 1u) % 4u);
+    } else if (key == KEY_FUNC) {
+        if (is_long) {
+            calc_clear_all();
+        } else {
+            calc_press(k_calc_keys[mp_custom.calc_row & 3u][mp_custom.calc_col & 3u]);
+        }
+    }
+}
+
+void mp_custom_render_calculator(uint8_t *fb, const mp_ui_state_t *st)
+{
+    draw_simple_status(fb, st, "计算器", NULL, true);
+    char disp[64];
+    if (mp_custom.calc_err) {
+        snprintf(disp, sizeof(disp), "ERROR");
+    } else if (mp_custom.calc_has_acc && mp_custom.calc_op != 0) {
+        snprintf(disp, sizeof(disp), "%lld %c %s",
+                 (long long)mp_custom.calc_acc, mp_custom.calc_op,
+                 mp_custom.calc_input);
+    } else {
+        snprintf(disp, sizeof(disp), "%s", mp_custom.calc_input);
+    }
+    mp_utf8_draw_px(fb, 8, 20, disp, 14, 234, 1);
+
+    const int top = 36;
+    const int kh = 15;
+    const int gap = 2;
+    const int kw = 55;
+    const int kgap = 3;
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) {
+            int x = 8 + c * (kw + kgap);
+            int y = top + r * (kh + gap);
+            bool sel = (r == (int)mp_custom.calc_row && c == (int)mp_custom.calc_col);
+            if (sel) {
+                rrect_fill(fb, x, y, kw, kh, 1);
+            } else {
+                rrect_frame(fb, x, y, kw, kh, 1);
+            }
+            char lbl[2] = {k_calc_keys[r][c], '\0'};
+            int w = mp_utf8_width_px(lbl, 14);
+            mp_utf8_draw_px(fb, x + (kw - w) / 2, y + 1, lbl, 14, kw, sel ? 0 : 1);
+        }
+    }
+    draw_bottom_hint_str(fb, "[◀▶]左右 [○]上 [×]下 [▭]确认 长按[▭]清除");
 }

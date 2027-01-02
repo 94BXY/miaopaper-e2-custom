@@ -14,3 +14,10 @@ bool mp_clock_hw_finalize_slow_clk(bool skip_xtal_probe);
 
 /* 深睡短按误触立刻回深睡且已知无外部 32k 晶振时调用：确保休眠前切换回 RC_FAST_D256。 */
 void mp_clock_hw_ensure_rc_fast_for_sleep(void);
+
+/* 运行期周期性重校准 RTC 慢时钟（1024 周期，对齐原厂校准参数）：
+ *   - 抑制内部 RC 振荡器随温度漂移造成的走时误差；
+ *   - 若当前使用 XTAL32K 则无需校准，直接返回；
+ *   - 仅更新校准寄存器（esp_clk_slowclk_cal_set 会先按旧因子结算已过 ticks），
+ *     不会引起墙钟跳变。 */
+void mp_clock_hw_recalibrate(void);

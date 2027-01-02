@@ -1,0 +1,1788 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>喵喵机 E2 网页版客户端 · Web Bluetooth</title>
+<style>
+  :root {
+    --bg: #0f1216;
+    --card: #171b22;
+    --card2: #1e242d;
+    --line: #2a323d;
+    --text: #e6edf3;
+    --muted: #8b98a9;
+    --accent: #4c9aff;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --err: #f85149;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
+  body { min-height: 100vh; }
+  header { padding: 22px 20px 10px; max-width: 1080px; margin: 0 auto; }
+  header h1 { margin: 0 0 6px; font-size: 22px; letter-spacing: .3px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+  main { max-width: 1080px; margin: 0 auto; padding: 10px 20px 40px;
+    display: grid; grid-template-columns: repeat(12, 1fr); gap: 14px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; grid-column: span 12; }
+  @media (min-width: 860px) {
+    #connectCard { grid-column: span 12; }
+    #deviceCard { grid-column: span 5; }
+    #flashCard { grid-column: span 7; }
+    #helpCard { grid-column: span 12; }
+    #logCard { grid-column: span 12; }
+  }
+  h2 { margin: 0 0 12px; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  h2 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); display: inline-block; }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 9px 14px;
+    font-size: 13px; cursor: pointer; font-weight: 600; transition: filter .15s, opacity .15s; }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+  button.ghost { background: var(--card2); color: var(--text); border: 1px solid var(--line); }
+  button.danger { background: #b62324; }
+  button.small { padding: 6px 10px; font-size: 12px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; background: var(--card2); border: 1px solid var(--line); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: rgba(63,185,80,.35); }
+  .pill.warn { color: var(--warn); border-color: rgba(210,153,34,.35); }
+  .pill.err { color: var(--err); border-color: rgba(248,81,73,.35); }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.65; }
+  .info-grid { display: grid; grid-template-columns: 92px 1fr; gap: 6px 10px; font-size: 12.5px; margin-top: 10px; }
+  .info-grid .k { color: var(--muted); }
+  .info-grid .v { font-family: var(--mono); word-break: break-all; }
+  .kv { display: grid; grid-template-columns: 110px 1fr; gap: 6px 10px; font-size: 12.5px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { font-family: var(--mono); word-break: break-all; }
+  input[type="file"] { width: 100%; padding: 10px; border: 1px dashed var(--line); border-radius: 8px;
+    background: var(--card2); color: var(--text); font-size: 12.5px; }
+  select#fwPreset { width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--card2); color: var(--text); font-size: 12.5px; }
+  input[type="text"], input[type="password"] { flex: 1 1 160px; min-width: 0; padding: 9px 10px;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--card2); color: var(--text); font-size: 12.5px; }
+  .progress { height: 10px; border-radius: 999px; background: var(--card2); overflow: hidden; margin: 14px 0 8px; border: 1px solid var(--line); }
+  .progress > div { height: 100%; width: 0%; background: linear-gradient(90deg, #2f81f7, #56d364); transition: width .15s; }
+  #stageText { font-size: 12.5px; color: var(--muted); min-height: 20px; font-family: var(--mono); }
+  pre#log { margin: 0; max-height: 260px; overflow: auto; background: #0b0e12; border: 1px solid var(--line);
+    border-radius: 8px; padding: 10px; font-family: var(--mono); font-size: 12px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; }
+  .log-info { color: #9fb3c8; }
+  .log-ok { color: var(--ok); }
+  .log-warn { color: var(--warn); }
+  .log-err { color: var(--err); }
+  .tag { display: inline-block; padding: 1px 6px; border-radius: 4px; background: var(--card2); border: 1px solid var(--line); font-size: 11px; color: var(--muted); }
+  .stack { display: flex; flex-direction: column; gap: 10px; }
+  .divider { height: 1px; background: var(--line); margin: 12px 0; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  code { font-family: var(--mono); font-size: 12px; background: var(--card2); padding: 1px 5px; border-radius: 4px; }
+  .filebox { background: var(--card2); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 10px; }
+  .hidden { display: none !important; }
+  .modal { position: fixed; inset: 0; background: rgba(0,0,0,.68); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 100; }
+  .modal-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; width: 100%; max-width: 640px; max-height: 86vh; overflow: auto; padding: 18px; box-shadow: 0 12px 40px rgba(0,0,0,.5); }
+  .modal-card h3 { margin: 0 0 4px; font-size: 17px; }
+  .modal-card .doc-sub { color: var(--muted); font-size: 12px; margin-bottom: 8px; }
+  .doc-sec { margin-top: 12px; font-size: 12.5px; line-height: 1.75; }
+  .doc-sec h4 { margin: 0 0 4px; font-size: 13px; }
+  .doc-sec ul { margin: 0; padding-left: 18px; }
+  .doc-good h4 { color: var(--ok); }
+  .doc-bad h4 { color: var(--warn); }
+  .doc-note { margin-top: 10px; padding: 8px 10px; border-radius: 8px; background: var(--card2); border: 1px solid var(--line); color: var(--muted); font-size: 12px; line-height: 1.65; }
+</style>
+</head>
+<body>
+<header>
+  <h1>喵喵机 E2 网页版客户端</h1>
+  <p>纯浏览器 Web Bluetooth 单文件工具：连接设备、读取信息 / 状态、自动同步时间与今日天气，并支持 <b>自定义固件（MPP_E2S，0x50..0x54）</b> 与 <b>原厂固件（Paperang E2/E2S，A5 协议）</b> 蓝牙 OTA 刷机。</p>
+  <p style="margin-top:6px"><a href="https://37t7qy3yhgzk7wk06dg.traesite.cn/" style="color:#8ab4f8">→ 打开浏览器联机象棋 / 五子棋</a>　（两台喵喵机联机象棋已支持 WiFi 直连：工具箱 → 中国象棋 → WiFi 主机/加入，无需手机）</p>
+</header>
+
+<main>
+  <section class="card" id="connectCard">
+    <h2><span class="dot"></span>连接设备</h2>
+    <div class="row">
+      <button id="btnConnect">扫描并连接</button>
+      <button id="btnDisconnect" class="ghost" disabled>断开</button>
+      <span id="connPill" class="pill">未连接</span>
+      <span id="modePill" class="pill hidden">--</span>
+      <span id="devName" class="hint"></span>
+    </div>
+    <div class="hint" style="margin-top:10px">
+      需要桌面版 Chrome / Edge（支持 Web Bluetooth）。若页面通过 <code>file://</code> 打开无法启用蓝牙，可在本目录执行
+      <code>python -m http.server 8000</code> 后访问 <code>http://localhost:8000/</code>；部署到网上时必须使用 HTTPS。
+      请先在设备上<b>解锁</b>（锁屏状态会拒绝刷机）。
+    </div>
+  </section>
+
+  <section class="card" id="deviceCard">
+    <h2><span class="dot"></span>设备信息</h2>
+    <div class="actions" style="margin-top:0">
+      <button id="btnInfo" class="small" disabled>读取信息</button>
+      <button id="btnStatus" class="small" disabled>读取状态</button>
+      <button id="btnSettings" class="small" disabled>读取设置</button>
+      <button id="btnSyncTime" class="small" disabled>同步时间</button>
+      <button id="btnSyncWeather" class="small" disabled>同步天气</button>
+    </div>
+    <div id="deviceInfo" class="kv" style="margin-top:12px">
+      <div class="k">状态</div><div class="v">连接后点击「读取信息」</div>
+    </div>
+  </section>
+
+  <section class="card" id="wifiCard">
+    <h2><span class="dot"></span>设备 WiFi 联网（自动对时 / 今日天气）</h2>
+    <div class="stack">
+      <div class="row">
+        <button id="btnWifiScan" class="small ghost" disabled>扫描附近 WiFi</button>
+        <select id="wifiScanList" class="hidden" style="flex:1 1 220px; min-width:0; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:var(--card2); color:var(--text); font-size:12.5px;">
+          <option value="">— 选择扫描到的 WiFi（也可在下方手动填写）—</option>
+        </select>
+      </div>
+      <div class="row">
+        <input type="text" id="wifiSsid" placeholder="WiFi 名称（SSID，可手动填写或从上方选择）" autocomplete="off">
+        <input type="password" id="wifiPass" placeholder="WiFi 密码（开放网络留空）" autocomplete="off">
+      </div>
+      <div class="row">
+        <input type="text" id="wifiCity" placeholder="城市（默认北京）" value="北京">
+        <button id="btnWifiSave" disabled>保存 WiFi 并联网获取</button>
+        <span id="wifiPill" class="pill">未配置</span>
+      </div>
+      <div class="hint">
+        设备会保存这组 WiFi 配置，之后在<b>开机</b>与进入 <b>工具箱 → 今日天气</b> 时自动连接该 WiFi，通过 SNTP 同步时间并从 Open-Meteo 获取今日天气，不依赖手机常驻。
+        位置优先使用浏览器定位（拒绝或超时则使用所选城市/北京坐标）。仅支持 2.4 GHz WiFi；保存时请保持设备解锁并靠近手机/电脑。
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="flashCard">
+    <h2><span class="dot"></span>固件刷机（OTA）</h2>
+    <div class="stack">
+      <select id="fwPreset">
+        <option value="">— 直接选择内置固件版本 —</option>
+        <optgroup label="本仓库稳定版（推荐）">
+          <option value="fw/miaopaper_e2_e2s_1.6.27.bin">1.6.27-custom（推荐 · WiFi快速连接+天气重试 · 修复测速/朗读 · 服务器联机象棋）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.8.bin">1.6.8-custom（稳定 · 象棋/15×15五子棋 · 今日天气）</option>
+          <option value="fw/miaopaper_e2_e2s_1.6.6.bin">1.6.6-custom（基础稳定 · 字库崩溃修复）</option>
+        </optgroup>
+        <optgroup label="社区 / 他人制作（GitHub 原作者发布）">
+          <option value="fw/miaopaper_v95_1.6.0_94BXY.bin">94BXY v1.6.0 · 固件 v95（社区 @不了解地 · E2 工具箱增强版）</option>
+          <option value="fw/miaopaper_e2_e2s_1.5.4_94BXY.bin">94BXY v1.5.4-custom（社区上游 · 小说/音乐/单词）</option>
+          <option value="fw/miaopaper_e2_e2s_1.3.3_ZXG.bin">ZhengXieGang v1.3.3（原版工具箱 · 电子书固件）</option>
+        </optgroup>
+      </select>
+      <div class="hint" style="margin-top:4px">社区固件为他人制作，功能界面不同；随时可在本列表选回本仓库稳定版。也可以手动选择本地固件文件：</div>
+      <input type="file" id="fwFile" accept=".bin">
+      <div id="fwInfo" class="filebox hint">尚未选择固件。请选择内置版本，或选择本地 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。</div>
+      <div class="row" style="margin-top:6px">
+        <button id="btnFwDoc" class="small ghost" disabled>查看固件说明（功能 / 优点 / 缺点）</button>
+      </div>
+      <div class="hint" id="modeHint">连接后自动识别固件类型：自定义固件走 0x50..0x54 原地自更新；原厂固件走 A5 刷入。</div>
+      <div class="progress"><div id="bar"></div></div>
+      <div id="stageText">等待开始</div>
+      <div class="actions">
+        <button id="btnFlash" disabled>开始刷机</button>
+        <button id="btnCancel" class="ghost" disabled>取消</button>
+      </div>
+      <div class="hint">
+        ⚠️ 刷机期间请保持设备电量 ≥ 20%（或接充电器）、不要断电、不要同时用手机 App 连接。刷入完成后设备会自动重启，页面会尝试回连校验。
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="helpCard">
+    <h2><span class="dot"></span>说明与安全边界</h2>
+    <div class="hint">
+      <p style="margin:0 0 6px"><b>自定义固件（广播名 MPP_E2S）</b>：使用原生 BLE 自更新协议 0x50..0x54，只原地覆写当前第三方槽，不碰 Bootloader、分区表、NVS、otadata、原厂槽与原厂字库区。刷机前会检查锁屏状态、暂存区与电量，刷写前先做整包 SHA-256 校验。</p>
+      <p style="margin:0 0 6px"><b>原厂固件（广播名 Paperang_E2 / Paperang_E2S）</b>：使用原厂 A5 OTA 服务（FF00/FF01/FF02/FF03），仅允许在原厂版本（形如 <code>1.3.739</code>）下刷入，写入非运行槽并触发切换；如设备当前已是自定义固件，请使用上面的 0x50..0x54 通道。</p>
+      <p style="margin:0">本页面完全在本地运行，不上传任何数据；仅使用浏览器 Web Bluetooth 与设备通信。</p>
+    </div>
+  </section>
+
+  <section class="card" id="logCard">
+    <h2><span class="dot"></span>日志 <button id="btnClearLog" class="ghost small" style="margin-left:auto">清空</button></h2>
+    <pre id="log"></pre>
+  </section>
+</main>
+
+<div id="fwDocModal" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-card">
+    <h3 id="fwDocTitle">固件说明</h3>
+    <div id="fwDocSub" class="doc-sub"></div>
+    <div id="fwDocBody"></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end">
+      <button id="btnFwDocClose" class="ghost">关闭</button>
+    </div>
+  </div>
+</div>
+<script>
+'use strict';
+
+/* ================= 基础工具 ================= */
+const $ = (id) => document.getElementById(id);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const hex = (u8) => Array.from(u8, (b) => b.toString(16).padStart(2, '0')).join('');
+const shortHex = (u8, n = 8) => (u8 ? hex(u8.slice(0, n)) : '--');
+const fmtSize = (n) => n >= 1048576 ? (n / 1048576).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB';
+
+function log(msg, cls = 'info') {
+  const el = $('log');
+  const t = new Date();
+  const ts = t.toTimeString().slice(0, 8) + '.' + String(t.getMilliseconds()).padStart(3, '0');
+  const line = document.createElement('div');
+  line.className = 'log-' + cls;
+  line.textContent = `[${ts}] ${msg}`;
+  el.appendChild(line);
+  el.scrollTop = el.scrollHeight;
+}
+
+function setStage(text, pct) {
+  $('stageText').textContent = text;
+  if (typeof pct === 'number') $('bar').style.width = Math.max(0, Math.min(100, pct * 100)) + '%';
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error((label || '操作') + '超时')), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function arraysEqual(a, b) {
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function readCStr(bytes, off, maxLen) {
+  if (off + maxLen > bytes.length) return null;
+  let end = off;
+  const limit = off + maxLen;
+  while (end < limit && bytes[end] !== 0) {
+    const c = bytes[end];
+    if (c < 0x20 || c > 0x7e) return null;
+    end++;
+  }
+  if (end === off) return null;
+  return new TextDecoder('ascii').decode(bytes.subarray(off, end)).trim() || null;
+}
+
+function parseEspImage(bytes) {
+  if (!bytes || bytes.length < 0x1000 || bytes[0] !== 0xe9) return null;
+  const out = { version: null, project: null, elfSha: null };
+  if (bytes.length < 32 + 256) return out;
+  const magic = (bytes[32] | (bytes[33] << 8) | (bytes[34] << 16) | (bytes[35] << 24)) >>> 0;
+  if (magic !== 0xabcd5432) return out;
+  out.version = readCStr(bytes, 32 + 16, 32);
+  out.project = readCStr(bytes, 32 + 48, 32);
+  out.elfSha = bytes.slice(32 + 144, 32 + 144 + 32);
+  return out;
+}
+
+async function sha256Bytes(bytes) {
+  if (!crypto.subtle) throw new Error('当前页面不是安全上下文，无法计算 SHA-256（请用 localhost 或 HTTPS 打开）');
+  const d = await crypto.subtle.digest('SHA-256', bytes);
+  return new Uint8Array(d);
+}
+
+/* ================= UUID 与全局状态 ================= */
+const U = {
+  mainSvc: '0000221f-0000-1000-8000-00805f9b34fb',
+  mainChr: '0000331f-0000-1000-8000-00805f9b34fb',
+  rxtxSvc: '00001f10-0000-1000-8000-00805f9b34fb',
+  rxtxChr: '00001f1f-0000-1000-8000-00805f9b34fb',
+  battSvc: '0000180f-0000-1000-8000-00805f9b34fb',
+  battChr: '00002a19-0000-1000-8000-00805f9b34fb',
+  a5Svc:  '0000ff00-c243-40b9-ac41-a10ba3ad5d1a',
+  a5Data: '0000ff01-c243-40b9-ac41-a10ba3ad5d1a',
+  a5Write:'0000ff02-c243-40b9-ac41-a10ba3ad5d1a',
+  a5Ctrl: '0000ff03-c243-40b9-ac41-a10ba3ad5d1a',
+};
+
+let device = null;
+let server = null;
+let mode = null;          // 'reader' | 'stock'
+let reader = null;        // 自定义固件会话
+let stock = null;         // 原厂 A5 会话
+let firmware = null;      // { name, bytes, sha, desc }
+let flashing = false;
+let cancelRequested = false;
+
+/* ================= UI 更新 ================= */
+function updateUI() {
+  const connected = !!(device && device.gatt && device.gatt.connected);
+  $('btnConnect').disabled = connected || flashing;
+  $('btnDisconnect').disabled = !connected || flashing;
+  $('connPill').textContent = connected ? '已连接' : '未连接';
+  $('connPill').className = 'pill ' + (connected ? 'ok' : '');
+  $('devName').textContent = connected ? (device.name || device.id || '') : '';
+
+  const modePill = $('modePill');
+  if (mode === 'reader') {
+    modePill.classList.remove('hidden');
+    modePill.textContent = '自定义固件 · 0x221F';
+    modePill.className = 'pill ok';
+  } else if (mode === 'stock') {
+    modePill.classList.remove('hidden');
+    modePill.textContent = '原厂固件 · A5 (FF00)';
+    modePill.className = 'pill warn';
+  } else {
+    modePill.classList.add('hidden');
+  }
+
+  const canQuery = connected && !flashing;
+  $('btnInfo').disabled = !canQuery;
+  $('btnStatus').disabled = !canQuery || mode !== 'reader';
+  $('btnSettings').disabled = !canQuery || mode !== 'reader';
+  $('btnSyncTime').disabled = !canQuery || mode !== 'reader';
+  $('btnSyncWeather').disabled = !canQuery || mode !== 'reader';
+  $('btnWifiSave').disabled = !canQuery || mode !== 'reader';
+  $('btnWifiScan').disabled = !canQuery || mode !== 'reader';
+  $('wifiPill').textContent = mode === 'reader'
+    ? (connected ? '可配置' : '未连接设备')
+    : '仅自定义固件';
+  $('wifiPill').className = 'pill ' + (mode === 'reader' && connected ? 'ok' : '');
+  $('btnFlash').disabled = !connected || !firmware || flashing || !mode;
+  $('btnCancel').disabled = !flashing;
+  $('fwPreset').disabled = flashing;
+  $('fwFile').disabled = flashing;
+  $('btnFwDoc').disabled = !firmware;
+
+  $('modeHint').textContent = mode === 'reader'
+    ? '已识别自定义固件：将使用 0x50..0x54 原地自更新，只覆写当前第三方槽。'
+    : mode === 'stock'
+      ? '已识别原厂固件：将使用 A5 协议（FF02/FF01/FF03）写入非运行槽并触发切换。'
+      : '连接后自动识别固件类型：自定义固件走 0x50..0x54 原地自更新；原厂固件走 A5 刷入。';
+}
+
+function renderDeviceInfo(rows) {
+  const box = $('deviceInfo');
+  box.innerHTML = '';
+  for (const [k, v] of rows) {
+    const dk = document.createElement('div'); dk.className = 'k'; dk.textContent = k;
+    const dv = document.createElement('div'); dv.className = 'v'; dv.textContent = v;
+    box.appendChild(dk); box.appendChild(dv);
+  }
+}
+
+function renderFwInfo() {
+  const box = $('fwInfo');
+  if (!firmware) {
+    box.innerHTML = '尚未选择固件。请选择 ESP32 app 镜像（<code>.bin</code>，首字节 <code>0xE9</code>）。';
+    updateUI();
+    return;
+  }
+  const d = firmware.desc || {};
+  box.innerHTML = '';
+  const rows = [
+    ['文件', firmware.name],
+    ['大小', `${firmware.bytes.length} B (${fmtSize(firmware.bytes.length)})`],
+    ['工程', d.project || '未识别'],
+    ['版本', d.version || '未识别'],
+    ['SHA-256', hex(firmware.sha)],
+    ['ELF SHA', d.elfSha ? hex(d.elfSha) : '未识别'],
+  ];
+  for (const [k, v] of rows) {
+    const row = document.createElement('div');
+    row.style.margin = '3px 0';
+    row.innerHTML = `<span style="color:var(--muted)">${k}: </span><span style="font-family:var(--mono);word-break:break-all">${v}</span>`;
+    box.appendChild(row);
+  }
+  updateUI();
+}
+
+/* ================= 连接 / 断开 ================= */
+async function connect() {
+  if (!navigator.bluetooth) {
+    log('浏览器不支持 Web Bluetooth，请使用桌面版 Chrome / Edge，并确保页面在 localhost 或 HTTPS 下打开', 'err');
+    return;
+  }
+  try {
+    log('打开蓝牙设备选择框…');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [
+        { namePrefix: 'MPP' },
+        { namePrefix: 'Paperang' },
+      ],
+      optionalServices: [
+        U.mainSvc, U.rxtxSvc, U.battSvc,
+        '0000181a-0000-1000-8000-00805f9b34fb',
+        '0000180a-0000-1000-8000-00805f9b34fb',
+        U.a5Svc,
+      ],
+    });
+    device.addEventListener('gattserverdisconnected', onGattDisconnected);
+    log(`已选择设备：${device.name || '(未命名)'}`);
+    await connectGatt();
+  } catch (e) {
+    log('连接失败：' + (e && e.message ? e.message : e), 'err');
+    updateUI();
+  }
+}
+
+async function connectGatt() {
+  if (!device) throw new Error('未选择设备');
+  server = await withTimeout(device.gatt.connect(), 15000, 'GATT 连接');
+  // 识别固件模式
+  mode = null;
+  reader = null;
+  stock = null;
+  let mainSvc = null;
+  try { mainSvc = await server.getPrimaryService(U.mainSvc); } catch (e) {}
+  if (mainSvc) {
+    await setupReader(mainSvc);
+    log('已识别自定义固件（0x221F / 0x331F）', 'ok');
+    try { await readerQueryInfo(true); } catch (e) { log('读取 OTA 信息失败：' + e.message, 'warn'); }
+    setTimeout(() => { autoSyncAfterConnect(); }, 200);
+  } else {
+    let a5Svc = null;
+    try { a5Svc = await server.getPrimaryService(U.a5Svc); } catch (e) {}
+    if (a5Svc) {
+      await setupStock(a5Svc);
+      log('已识别原厂固件（A5 FF00/FF01/FF02/FF03）', 'ok');
+      try { await stockInspect(true); } catch (e) { log('读取原厂设备信息失败：' + e.message, 'warn'); }
+    } else {
+      throw new Error('未找到可识别的 BLE 服务（既不是 0x221F 也不是 FF00）');
+    }
+  }
+  updateUI();
+}
+
+function onGattDisconnected() {
+  log('设备已断开连接', 'warn');
+  updateUI();
+}
+
+async function disconnect() {
+  try {
+    if (device && device.gatt && device.gatt.connected) device.gatt.disconnect();
+  } catch (e) {}
+  mode = null; reader = null; stock = null;
+  server = null;
+  await sleep(300);
+  updateUI();
+}
+
+/* ================= 自定义固件（0x221F / 0x331F） ================= */
+async function setupReader(mainSvc) {
+  mainSvc = mainSvc || await server.getPrimaryService(U.mainSvc);
+  const mainChr = await mainSvc.getCharacteristic(U.mainChr);
+  await mainChr.startNotifications();
+  mainChr.addEventListener('characteristicvaluechanged', onReaderNotify);
+  let rxtxChr = null;
+  try {
+    const s2 = await server.getPrimaryService(U.rxtxSvc);
+    rxtxChr = await s2.getCharacteristic(U.rxtxChr);
+  } catch (e) {}
+  let batteryChr = null;
+  try {
+    const s3 = await server.getPrimaryService(U.battSvc);
+    batteryChr = await s3.getCharacteristic(U.battChr);
+  } catch (e) {}
+  reader = { mainChr, rxtxChr, batteryChr, queue: [], waiters: [] };
+  mode = 'reader';
+}
+
+function onReaderNotify(e) {
+  if (!reader) return;
+  const dv = e.target.value;
+  const arr = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength).slice();
+  for (let i = 0; i < reader.waiters.length; i++) {
+    const w = reader.waiters[i];
+    let match = false;
+    try { match = w.pred(arr); } catch (err) {}
+    if (match) {
+      reader.waiters.splice(i, 1);
+      clearTimeout(w.timer);
+      w.resolve(arr);
+      return;
+    }
+  }
+  reader.queue.push(arr);
+  if (reader.queue.length > 1024) reader.queue.shift();
+}
+
+function clearReaderQueue() {
+  if (reader) reader.queue.length = 0;
+}
+
+function pollReaderNotify(pred) {
+  if (!reader) return null;
+  const idx = reader.queue.findIndex(pred);
+  if (idx >= 0) return reader.queue.splice(idx, 1)[0];
+  return null;
+}
+
+function waitReaderNotify(pred, timeoutMs, label) {
+  if (!reader) return Promise.reject(new Error('未连接'));
+  const idx = reader.queue.findIndex(pred);
+  if (idx >= 0) return Promise.resolve(reader.queue.splice(idx, 1)[0]);
+  return new Promise((resolve, reject) => {
+    const w = { pred, resolve, reject, timer: null };
+    w.timer = setTimeout(() => {
+      const i = reader.waiters.indexOf(w);
+      if (i >= 0) reader.waiters.splice(i, 1);
+      reject(new Error((label || '等待设备响应') + '超时'));
+    }, timeoutMs);
+    reader.waiters.push(w);
+  });
+}
+
+async function readerWrite(bytes, wantResponse) {
+  if (!reader) throw new Error('未连接');
+  const chr = reader.mainChr;
+  const props = chr.properties || {};
+  if (wantResponse) {
+    if (props.write) return chr.writeValueWithResponse(bytes);
+    return chr.writeValueWithoutResponse(bytes);
+  }
+  if (props.writeWithoutResponse) return chr.writeValueWithoutResponse(bytes);
+  return chr.writeValueWithResponse(bytes);
+}
+
+const ST_TEXT = {
+  0x00: '成功', 0x01: '书库槽位已满', 0x02: 'SD 卡空间不足',
+  0x10: '电量不足 20%（未充电）', 0x11: 'Flash 暂存区存在未知数据',
+  0x12: '镜像无效或非 miaopaper_e2_e2s 固件', 0x13: '整包 SHA-256 校验不匹配',
+  0x14: '数据包序号错乱', 0x15: 'Flash 读写错误', 0x16: '设备已锁屏，请先解锁',
+  0xfd: '参数或大小非法', 0xfe: '设备忙（有其他传输进行中）', 0xff: '通用失败',
+};
+const stText = (st) => ST_TEXT[st] || ('错误码 0x' + st.toString(16).toUpperCase().padStart(2, '0'));
+
+const STAGE_REASON = {
+  0: '就绪', 1: '运行槽异常', 2: '安全启动/Flash 加密', 3: '物理 Flash 小于 8 MiB',
+  4: '暂存区与分区表重叠', 5: '读暂存区失败', 6: '暂存区存在未知非空数据',
+};
+
+async function readerQueryInfo(silent) {
+  if (!reader) throw new Error('未连接');
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x50]), true);
+  let rsp;
+  try {
+    rsp = await waitReaderNotify((a) => a[0] === 0x50, 4000, '读取 OTA 信息');
+  } catch (e) {
+    throw new Error('当前阅读器固件暂不支持蓝牙直刷，请确认设备运行的是含 0x50..0x54 的定制固件');
+  }
+  if (rsp.length < 10 || rsp[1] !== 0) {
+    const st = rsp.length >= 2 ? rsp[1] : 0xff;
+    throw new Error('读取阅读器状态失败：' + stText(st));
+  }
+  const info = {
+    protoVer: rsp[2],
+    maxSize: ((rsp[3] << 24) | (rsp[4] << 16) | (rsp[5] << 8) | rsp[6]) >>> 0,
+    runningSlot: rsp[7],
+    flags: rsp[8],
+    battPct: rsp[9],
+    appElfSha256: null,
+    version: '',
+    project: '',
+    stageReason: -1,
+    flashMb: 0,
+    stageHead: null,
+  };
+  info.charging = !!(info.flags & 1);
+  info.stageOk = !!(info.flags & 2);
+  info.otherStock = !!(info.flags & 4);
+  info.locked = !!(info.flags & 8);
+  info.backlight = !!(info.flags & 16);
+  let pos = 10;
+  if (rsp.length >= pos + 32) {
+    info.appElfSha256 = rsp.slice(pos, pos + 32);
+    pos += 32;
+    if (rsp.length > pos) {
+      const vlen = rsp[pos++];
+      if (pos + vlen <= rsp.length) {
+        info.version = new TextDecoder('ascii').decode(rsp.subarray(pos, pos + vlen));
+        pos += vlen;
+      }
+    }
+    if (rsp.length > pos) {
+      const plen = rsp[pos++];
+      if (pos + plen <= rsp.length) {
+        info.project = new TextDecoder('ascii').decode(rsp.subarray(pos, pos + plen));
+        pos += plen;
+      }
+    }
+    if (pos + 6 <= rsp.length) {
+      info.stageReason = rsp[pos++];
+      info.flashMb = rsp[pos++];
+      info.stageHead = rsp.slice(pos, pos + 4);
+    }
+  }
+  if (!silent) {
+    log(`设备信息：版本 ${info.version || '?'} 工程 ${info.project || '?'} 槽 ${info.runningSlot} 电量 ${info.battPct === 0xff ? '?' : info.battPct + '%'} ` +
+      `flags=0x${info.flags.toString(16).padStart(2, '0')} 暂存区=${info.stageOk ? '就绪' : '未就绪(' + (STAGE_REASON[info.stageReason] || info.stageReason) + ')'}`, 'ok');
+  }
+  renderDeviceInfo([
+    ['固件模式', '自定义固件 (0x221F)'],
+    ['版本 / 工程', `${info.version || '未知'} / ${info.project || '未知'}`],
+    ['运行槽 / 协议', `slot ${info.runningSlot} · proto v${info.protoVer}`],
+    ['电量', `${info.battPct === 0xff ? '未知' : info.battPct + '%'}${info.charging ? '（充电中）' : ''}`],
+    ['锁屏状态', info.locked ? '已锁屏（刷机前请解锁）' : '未锁屏'],
+    ['暂存区', info.stageOk ? '就绪' : '未就绪：' + (STAGE_REASON[info.stageReason] || ('reason ' + info.stageReason))],
+    ['Flash / 上限', `${info.flashMb || '?'} MB · 最大镜像 ${fmtSize(info.maxSize)}`],
+    ['ELF SHA', info.appElfSha256 ? shortHex(info.appElfSha256, 16) + '…' : '（MTU 较小，未返回）'],
+  ]);
+  return info;
+}
+
+async function readerQueryStatus() {
+  if (!reader) throw new Error('未连接');
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x19]), true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x19, 3000, '读取设备状态');
+  if (rsp.length < 5) throw new Error('设备状态应答格式异常');
+  log(`设备状态：字库=${rsp[1] ? '正常' : '异常'} 书数=${rsp[2]} 锁屏图=${rsp[3] ? '有' : '无'} ATT_MTU=${rsp[4]}`, 'ok');
+  const rows = [
+    ['固件模式', '自定义固件 (0x221F)'],
+    ['字库', rsp[1] ? '正常' : '异常'],
+    ['书籍数量', String(rsp[2])],
+    ['锁屏图', rsp[3] ? '已设置' : '未设置'],
+    ['ATT MTU', String(rsp[4])],
+  ];
+  renderDeviceInfo(rows);
+}
+
+async function readerQuerySettings() {
+  if (!reader) throw new Error('未连接');
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x34]), true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x34, 3000, '读取设置');
+  if (rsp.length < 6) throw new Error('设置应答格式异常');
+  log(`设备设置：蓝牙=${rsp[1] ? '开' : '关'} 自动锁屏档位=${rsp[2]} 固件=${rsp[3]}.${rsp[4]}.${rsp[5]}`, 'ok');
+  renderDeviceInfo([
+    ['固件模式', '自定义固件 (0x221F)'],
+    ['蓝牙开关', rsp[1] ? '开' : '关'],
+    ['自动锁屏档位', String(rsp[2])],
+    ['固件版本', `${rsp[3]}.${rsp[4]}.${rsp[5]}`],
+  ]);
+}
+
+async function readerSyncTime() {
+  if (!reader || !reader.rxtxChr) throw new Error('未找到对时特征 (0x1F1F)');
+  const nowMs = Date.now();
+  const offsetSec = -new Date().getTimezoneOffset() * 60;
+  const localUnix = Math.floor(nowMs / 1000) + offsetSec;
+  const d = new Date();
+  const year = d.getFullYear();
+  const month = d.getMonth() + 1;
+  const day = d.getDate();
+  const dow = d.getDay(); // 0=Sun
+  const week = dow === 0 ? 7 : dow; // 1=Mon .. 7=Sun
+  const pkt = new Uint8Array(10);
+  pkt[0] = 0xdd;
+  pkt[1] = (localUnix >>> 24) & 0xff;
+  pkt[2] = (localUnix >>> 16) & 0xff;
+  pkt[3] = (localUnix >>> 8) & 0xff;
+  pkt[4] = localUnix & 0xff;
+  pkt[5] = (year >>> 8) & 0xff;
+  pkt[6] = year & 0xff;
+  pkt[7] = month;
+  pkt[8] = day;
+  pkt[9] = week;
+  const chr = reader.rxtxChr;
+  if ((chr.properties || {}).writeWithoutResponse) await chr.writeValueWithoutResponse(pkt);
+  else await chr.writeValueWithResponse(pkt);
+  log(`已同步时间：${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} 星期${week}`, 'ok');
+}
+
+/* ---- 今日天气（0x7C）与自动同步 ---- */
+function weatherCodeText(code) {
+  if (code === 0) return '晴';
+  if (code === 1 || code === 2) return '多云';
+  if (code === 3) return '阴';
+  if (code === 45 || code === 48) return '雾';
+  if (code >= 51 && code <= 57) return '毛毛雨';
+  if (code >= 61 && code <= 67) return '雨';
+  if (code >= 71 && code <= 77) return '雪';
+  if (code >= 80 && code <= 82) return '阵雨';
+  if (code >= 85 && code <= 86) return '阵雪';
+  if (code >= 95) return '雷雨';
+  return '未知';
+}
+
+async function getWeatherLoc() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('mp_weather_loc') || 'null');
+    if (saved && saved.lat != null && saved.ts && Date.now() - saved.ts < 30 * 24 * 3600 * 1000) {
+      return saved;
+    }
+  } catch (e) {}
+  try {
+    if (navigator.geolocation) {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject,
+          { timeout: 4000, maximumAge: 3600 * 1000 });
+      });
+      const lat = pos.coords.latitude, lon = pos.coords.longitude;
+      let city = '当前位置';
+      try {
+        const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`);
+        if (r.ok) {
+          const j = await r.json();
+          city = j.city || j.locality || j.principalSubdivision || city;
+        }
+      } catch (e) {}
+      const loc = { lat, lon, city, ts: Date.now() };
+      try { localStorage.setItem('mp_weather_loc', JSON.stringify(loc)); } catch (e) {}
+      return loc;
+    }
+  } catch (e) {}
+  return { lat: 39.9042, lon: 116.4074, city: '北京', ts: Date.now() };
+}
+
+async function fetchWeatherText() {
+  const loc = await getWeatherLoc();
+  const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}` +
+    '&current=temperature_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1';
+  const r = await fetch(url);
+  if (!r.ok) throw new Error('天气接口 HTTP ' + r.status);
+  const j = await r.json();
+  const cur = j.current || {};
+  const daily = j.daily || {};
+  if (cur.temperature_2m == null) throw new Error('天气数据为空');
+  const temp = Math.round(cur.temperature_2m);
+  const cond = weatherCodeText(cur.weather_code);
+  const tmax = Math.round(((daily.temperature_2m_max || [])[0]));
+  const tmin = Math.round(((daily.temperature_2m_min || [])[0]));
+  const now = new Date();
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const date = `${now.getMonth() + 1}月${now.getDate()}日`;
+  return `${loc.city} · ${cond} ${temp}°C\n今日 ${tmin}~${tmax}°C · ${date} ${hhmm} 更新`;
+}
+
+async function readerPushWeather(text) {
+  if (!reader) throw new Error('未连接');
+  const raw = new TextEncoder().encode(text);
+  if (raw.length > 180) throw new Error('天气文本过长');
+  clearReaderQueue();
+  const pkt = new Uint8Array(1 + raw.length);
+  pkt[0] = 0x7c;
+  pkt.set(raw, 1);
+  await readerWrite(pkt, true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7c, 4000, '同步天气');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备保存天气失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+}
+
+async function syncWeatherNow() {
+  const text = await fetchWeatherText();
+  await readerPushWeather(text);
+  log('已同步今日天气：' + text.replace(/\n/g, ' / '), 'ok');
+}
+
+/* ---- 设备 WiFi 联网配置（0x7D）：保存后设备自动连接 WiFi 对时+获取天气 ---- */
+async function readerPushWifiConfig() {
+  if (!reader) throw new Error('未连接');
+  const ssid = ($('wifiSsid').value || '').trim();
+  const pass = $('wifiPass').value || '';
+  const city = ($('wifiCity').value || '').trim() || '北京';
+  if (!ssid) throw new Error('请输入 WiFi 名称（SSID）');
+  if (new TextEncoder().encode(ssid).length > 32) throw new Error('WiFi 名称过长（最多 32 字节）');
+  if (new TextEncoder().encode(pass).length > 64) throw new Error('WiFi 密码过长（最多 64 字节）');
+  if (ssid.includes('\n') || pass.includes('\n')) throw new Error('WiFi 名称/密码不能包含换行');
+
+  let lat = 39.9042, lon = 116.4074;
+  try {
+    if (navigator.geolocation) {
+      const pos = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject,
+          { timeout: 3000, maximumAge: 3600 * 1000 });
+      });
+      lat = pos.coords.latitude;
+      lon = pos.coords.longitude;
+    }
+  } catch (e) {}
+
+  const payload = `ssid=${ssid}\npass=${pass}\nlat=${lat.toFixed(4)}\nlon=${lon.toFixed(4)}\ncity=${city}\ntz=${-new Date().getTimezoneOffset() / 60}\n`;
+  const raw = new TextEncoder().encode(payload);
+  if (raw.length > 200) throw new Error('配置文本过长（请缩短城市名）');
+  clearReaderQueue();
+  const pkt = new Uint8Array(1 + raw.length);
+  pkt[0] = 0x7d;
+  pkt.set(raw, 1);
+  await readerWrite(pkt, true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7d, 4000, '保存 WiFi 配置');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备保存 WiFi 配置失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+  try {
+    localStorage.setItem('mp_wifi_cfg', JSON.stringify({ ssid, pass, city }));
+  } catch (e) {}
+  $('wifiPill').textContent = '已保存 · 设备联网中';
+  $('wifiPill').className = 'pill ok';
+  log(`已保存设备 WiFi「${ssid}」，设备将自动连接并更新时间和天气（稍后可在设备 工具箱 → 今日天气 查看）`, 'ok');
+}
+
+async function autoSyncAfterConnect() {
+  if (!reader || mode !== 'reader') return;
+  try {
+    await readerSyncTime();
+  } catch (e) {
+    log('自动同步时间失败：' + (e.message || e), 'warn');
+  }
+  try {
+    await syncWeatherNow();
+  } catch (e) {
+    log('自动同步天气失败：' + (e.message || e), 'warn');
+  }
+}
+
+/* ---- 自定义固件 OTA 0x50..0x54 ---- */
+async function runReaderOta() {
+  const fw = firmware;
+  if (!fw) throw new Error('未选择固件');
+  if (fw.bytes.length < 0x10000) throw new Error('固件体积过小，不是有效镜像');
+  setStage('检查设备…', 0);
+  const info = await readerQueryInfo(true);
+  if (info.locked) throw new Error('设备已锁屏，请先在设备上解锁');
+  if (!info.stageOk) throw new Error('暂存区未就绪：' + (STAGE_REASON[info.stageReason] || info.stageReason));
+  if (fw.bytes.length > info.maxSize) throw new Error(`固件过大（上限 ${fmtSize(info.maxSize)}）`);
+  if (!info.charging && info.battPct !== 0xff && info.battPct < 20) {
+    throw new Error(`电量不足（${info.battPct}%），需 ≥20% 或充电中`);
+  }
+
+  log(`开始自定义固件 OTA：${fw.name} ${fw.bytes.length} B，版本 ${fw.desc.version || '?'}，槽 ${info.runningSlot}`, 'info');
+  const begin = new Uint8Array(1 + 4 + 32);
+  begin[0] = 0x51;
+  begin[1] = (fw.bytes.length >>> 24) & 0xff;
+  begin[2] = (fw.bytes.length >>> 16) & 0xff;
+  begin[3] = (fw.bytes.length >>> 8) & 0xff;
+  begin[4] = fw.bytes.length & 0xff;
+  begin.set(fw.sha, 5);
+
+  clearReaderQueue();
+  await readerWrite(begin, true);
+  setStage('等待设备擦除暂存区…', 0.01);
+  let br;
+  try {
+    br = await waitReaderNotify((a) => a[0] === 0x51, 18000, '启动 OTA');
+  } catch (e) {
+    throw new Error('启动更新超时，请保持蓝牙靠近重试');
+  }
+  if (br.length < 2 || br[1] !== 0) throw new Error('设备拒绝更新：' + stText(br[1] || 0xff));
+  if (br.length < 6) throw new Error('设备返回的 OTA 参数不完整');
+  const peerChunk = (br[2] << 8) | br[3];
+  const windowBytes = Math.max(512, Math.min(8192, (br[4] << 8) | br[5]));
+  let chunkMax = Math.max(16, Math.min(peerChunk, 240));
+  log(`OP_BEGIN 协商：peerChunk=${peerChunk} window=${windowBytes} → chunk=${chunkMax}`, 'info');
+  setStage('传输固件…', 0.02);
+
+  let sent = 0, acked = 0, retries = 0, transferDone = false;
+  const total = fw.bytes.length;
+  const startMs = performance.now();
+  let lastUi = 0;
+
+  const parseDataNotify = (ntf) => {
+    if (ntf.length < 6) throw new Error('设备进度通知格式异常');
+    const st = ntf[1];
+    const written = ((ntf[2] << 24) | (ntf[3] << 16) | (ntf[4] << 8) | ntf[5]) >>> 0;
+    return { st, written };
+  };
+
+  const drain = () => {
+    while (true) {
+      const ntf = pollReaderNotify((a) => a[0] === 0x52);
+      if (!ntf) return null;
+      const p = parseDataNotify(ntf);
+      if (p.st === 0) {
+        if (p.written > acked) acked = p.written;
+      } else if (p.st === 0x14) {
+        return { seq: true, off: p.written };
+      } else {
+        throw new Error('设备写入暂存区失败：' + stText(p.st));
+      }
+    }
+  };
+
+  const resyncAfterSeq = async (off) => {
+    retries++;
+    await sleep(40);
+    let resync = off;
+    while (true) {
+      const ntf = pollReaderNotify((a) => a[0] === 0x52);
+      if (!ntf) break;
+      const p = parseDataNotify(ntf);
+      if (p.st === 0x14 || p.st === 0) {
+        if (p.written > resync) resync = p.written;
+      } else {
+        throw new Error('设备写入暂存区失败：' + stText(p.st));
+      }
+    }
+    if (retries > 24) throw new Error('蓝牙传输连续丢包过多，请靠近设备后重试');
+    acked = resync;
+    sent = resync;
+    log(`收到错序重同步 → offset=${resync}（第 ${retries} 次重试）`, 'warn');
+  };
+
+  while (acked < total) {
+    if (cancelRequested) throw new Error('已取消');
+    const seq = drain();
+    if (seq && seq.seq) {
+      await resyncAfterSeq(seq.off);
+      continue;
+    }
+    if (acked >= total) break;
+
+    if (sent < total && (sent - acked) < windowBytes) {
+      const take = Math.min(chunkMax, total - sent);
+      const pkt = new Uint8Array(4 + take);
+      pkt[0] = 0x52;
+      pkt[1] = (sent >>> 16) & 0xff;
+      pkt[2] = (sent >>> 8) & 0xff;
+      pkt[3] = sent & 0xff;
+      pkt.set(fw.bytes.subarray(sent, sent + take), 4);
+      try {
+        await readerWrite(pkt, false);
+        sent += take;
+      } catch (err) {
+        if (chunkMax > 16) {
+          chunkMax = Math.max(16, Math.floor(chunkMax / 2));
+          retries++;
+          sent = acked;
+          log(`写入失败，分片降为 ${chunkMax} B 重试：${err.message}`, 'warn');
+          if (retries > 24) throw err;
+          await sleep(40);
+          continue;
+        }
+        throw err;
+      }
+      const now = performance.now();
+      if (now - lastUi >= 150) {
+        lastUi = now;
+        const pct = Math.min(0.98, 0.02 + 0.94 * (sent / total));
+        const sec = Math.max(0.1, (now - startMs) / 1000);
+        setStage(`传输固件 ${sent} / ${total} B（${((acked / 1024) / sec).toFixed(1)} KB/s）`, pct);
+      }
+    } else {
+      let ntf;
+      try {
+        ntf = await waitReaderNotify((a) => a[0] === 0x52, 1500, '等待进度确认');
+      } catch (e) {
+        retries++;
+        if (retries > 24) throw new Error('传输超时，未收到设备进度确认');
+        log('等待进度确认超时，重发窗口数据', 'warn');
+        sent = acked;
+        continue;
+      }
+      const p = parseDataNotify(ntf);
+      if (p.st === 0) {
+        if (p.written > acked) acked = p.written;
+      } else if (p.st === 0x14) {
+        await resyncAfterSeq(p.written);
+      } else {
+        throw new Error('设备写入暂存区失败：' + stText(p.st));
+      }
+    }
+  }
+  transferDone = true;
+  const totalSec = Math.max(0.1, (performance.now() - startMs) / 1000);
+  log(`固件传输完成：${total} B，耗时 ${totalSec.toFixed(1)} s，均速 ${((total / 1024) / totalSec).toFixed(1)} KB/s`, 'ok');
+  setStage('校验固件…', 0.99);
+
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x53]), true);
+  let er;
+  try {
+    er = await waitReaderNotify((a) => a[0] === 0x53, 25000, '等待固件校验');
+  } catch (e) {
+    throw new Error('等待固件校验结果超时');
+  }
+  if (er.length < 2 || er[1] !== 0) throw new Error('固件校验未通过：' + stText(er[1] || 0xff));
+  log('固件 SHA-256 校验通过，设备开始覆写并重启…', 'ok');
+  setStage('写入并重启…（请勿断电）', 1);
+
+  await sleep(5000);
+  const after = await waitReaderReboot(fw.desc.elfSha);
+  if (after) {
+    if (fw.desc.elfSha && after.appElfSha256 && !arraysEqual(after.appElfSha256, fw.desc.elfSha)) {
+      log('设备已重启，但新固件 ELF SHA 与镜像不一致，请检查固件文件', 'warn');
+      setStage('已写入，但版本校验不匹配', 1);
+    } else {
+      log('设备已重启并重新连接，新固件运行正常', 'ok');
+      setStage('更新完成 ✔', 1);
+    }
+    await readerQueryInfo(true);
+  } else {
+    log('已写入，但未在 50 秒内确认回连；请等待设备重启完成后手动刷新信息', 'warn');
+    setStage('已写入，等待设备重启', 1);
+  }
+  return transferDone;
+}
+
+async function waitReaderReboot(expectedElfSha) {
+  // 等待旧连接断开（最多 8 秒）
+  for (let i = 0; i < 16; i++) {
+    if (!device.gatt.connected) break;
+    await sleep(500);
+  }
+  for (let i = 0; i < 50; i++) {
+    if (cancelRequested) return null;
+    try {
+      if (!device.gatt.connected) {
+        server = await withTimeout(device.gatt.connect(), 4000, '重连');
+      } else {
+        server = device.gatt;
+      }
+      await setupReader();
+      const info = await readerQueryInfo(true);
+      if (expectedElfSha && info.appElfSha256) {
+        const match = arraysEqual(info.appElfSha256, expectedElfSha);
+        log(`重启后 ELF SHA 比对：${match ? '匹配' : '不匹配'}（设备 ${shortHex(info.appElfSha256, 8)} / 镜像 ${shortHex(expectedElfSha, 8)}）`, match ? 'ok' : 'warn');
+        if (match) return info;
+        return info;
+      }
+      return info;
+    } catch (e) {
+      try { if (device.gatt.connected) device.gatt.disconnect(); } catch (e2) {}
+      await sleep(1000);
+    }
+  }
+  return null;
+}
+
+/* ================= 原厂固件 A5 协议（FF00） ================= */
+function crc32A5(buf, off, len) {
+  let crc = (896963873 ^ 0xffffffff) >>> 0;
+  for (let i = off; i < off + len; i++) {
+    crc ^= buf[i];
+    for (let k = 0; k < 8; k++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function a5Frame(parent, child, type, content) {
+  const contentLen = content ? content.length : 0;
+  const payloadLen = 5 + contentLen;
+  const out = new Uint8Array(payloadLen + 9);
+  out[0] = 0xa5;
+  out[1] = 1;
+  out[2] = payloadLen & 0xff;
+  out[3] = (payloadLen >>> 8) & 0xff;
+  out[4] = parent & 0xff;
+  out[5] = child & 0xff;
+  out[6] = type & 0xff;
+  out[7] = contentLen & 0xff;
+  out[8] = (contentLen >>> 8) & 0xff;
+  if (contentLen) out.set(content, 9);
+  const crc = crc32A5(out, 4, payloadLen);
+  out[4 + payloadLen] = crc & 0xff;
+  out[5 + payloadLen] = (crc >>> 8) & 0xff;
+  out[6 + payloadLen] = (crc >>> 16) & 0xff;
+  out[7 + payloadLen] = (crc >>> 24) & 0xff;
+  out[out.length - 1] = 0x5a;
+  return out;
+}
+
+const le16 = (v) => [v & 0xff, (v >>> 8) & 0xff];
+const le32 = (v) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, (v >>> 24) & 0xff];
+const u16le = (b, o) => b[o] | (b[o + 1] << 8);
+const u32le = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+
+async function setupStock(a5Svc) {
+  a5Svc = a5Svc || await server.getPrimaryService(U.a5Svc);
+  const dataChr = await a5Svc.getCharacteristic(U.a5Data);
+  const writeChr = await a5Svc.getCharacteristic(U.a5Write);
+  const ctrlChr = await a5Svc.getCharacteristic(U.a5Ctrl);
+  stock = {
+    dataChr, writeChr, ctrlChr,
+    rx: [], pending: null,
+    typeNotice: false, peerSegment: 0,
+    partSize: 512, ready: false,
+  };
+  dataChr.addEventListener('characteristicvaluechanged', onStockData);
+  ctrlChr.addEventListener('characteristicvaluechanged', onStockCtrl);
+  await dataChr.startNotifications();
+  await ctrlChr.startNotifications();
+  const deadline = Date.now() + 3000;
+  while ((!stock.typeNotice || !stock.peerSegment) && Date.now() < deadline) await sleep(50);
+  if (!stock.peerSegment) {
+    stock.peerSegment = 20;
+    log('未收到 FF03 分段通知，按安全分片 20 B 继续', 'warn');
+  }
+  stock.partSize = Math.min(512, stock.peerSegment);
+  stock.ready = true;
+  mode = 'stock';
+}
+
+function onStockCtrl(e) {
+  if (!stock) return;
+  const dv = e.target.value;
+  const v = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  if (v.length === 0) return;
+  if (v[0] === 1) {
+    if (v.length !== 2 || v[1] !== 3) {
+      log('FF03 设备类型通知不符合 E2/E2S：' + hex(v), 'err');
+      return;
+    }
+    stock.typeNotice = true;
+  } else if (v[0] === 2) {
+    const seg = v.length === 3 ? u16le(v, 1) : 0;
+    if (seg >= 20 && seg <= 514) stock.peerSegment = seg;
+  }
+}
+
+function onStockData(e) {
+  if (!stock || !stock.ready) return;
+  const dv = e.target.value;
+  const arr = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
+  for (let i = 0; i < arr.length; i++) stock.rx.push(arr[i]);
+  parseStockFrames();
+}
+
+function parseStockFrames() {
+  const st = stock;
+  while (st.rx.length > 0) {
+    if (st.rx[0] !== 0xa5) { st.rx.shift(); continue; }
+    if (st.rx.length < 2) return;
+    if (st.rx[1] !== 1) { st.rx.shift(); continue; }
+    if (st.rx.length < 4) return;
+    const payloadLen = st.rx[2] | (st.rx[3] << 8);
+    if (payloadLen < 5 || payloadLen > 4114) { st.rx.shift(); continue; }
+    const total = payloadLen + 9;
+    if (st.rx.length < total) return;
+    const frame = st.rx.slice(0, total);
+    const crcCalc = crc32A5(frame, 4, payloadLen);
+    const crcFrame = u32le(frame, 4 + payloadLen);
+    if (frame[total - 1] === 0x5a && crcCalc === crcFrame) {
+      const contentLen = frame[7] | (frame[8] << 8);
+      const parent = frame[4], child = frame[5];
+      st.rx.splice(0, total);
+      if (contentLen === payloadLen - 5 && frame[6] === 2 && st.pending &&
+          st.pending.parent === parent && st.pending.child === child) {
+        const content = new Uint8Array(frame.slice(9, 4 + payloadLen));
+        const p = st.pending;
+        st.pending = null;
+        clearTimeout(p.timer);
+        p.resolve(content);
+      }
+      continue;
+    }
+    st.rx.shift();
+  }
+}
+
+async function writeRawChr(chr, data) {
+  const props = chr.properties || {};
+  if (props.writeWithoutResponse) return chr.writeValueWithoutResponse(data);
+  return chr.writeValueWithResponse(data);
+}
+
+async function stockSend(frame) {
+  const st = stock;
+  if (!st) throw new Error('未连接');
+  let offset = 0;
+  while (offset < frame.length) {
+    const max = Math.min(st.partSize, frame.length - offset);
+    const part = frame.subarray(offset, offset + max);
+    try {
+      await writeRawChr(st.writeChr, part);
+    } catch (err) {
+      if (offset === 0 && st.partSize > 20) {
+        st.partSize = Math.max(20, Math.floor(st.partSize / 2));
+        log(`FF02 写入失败，分片降为 ${st.partSize} B：${err.message}`, 'warn');
+        continue;
+      }
+      throw err;
+    }
+    offset += max;
+  }
+}
+
+function stockRequest(parent, child, content, timeoutMs) {
+  const st = stock;
+  if (!st) return Promise.reject(new Error('未连接'));
+  if (st.pending) return Promise.reject(new Error('已有 A5 请求在等待应答'));
+  let frame;
+  try { frame = a5Frame(parent, child, 1, content); } catch (e) { return Promise.reject(e); }
+  return new Promise((resolve, reject) => {
+    const p = { parent, child, resolve, reject, timer: null };
+    p.timer = setTimeout(() => {
+      if (st.pending === p) st.pending = null;
+      reject(new Error(`等待 A5 (${parent},${child}) 应答超时`));
+    }, timeoutMs);
+    st.pending = p;
+    stockSend(frame).catch((err) => {
+      if (st.pending === p) {
+        st.pending = null;
+        clearTimeout(p.timer);
+        reject(err);
+      }
+    });
+  });
+}
+
+function a5ParseReply(content) {
+  if (content.length < 3) throw new Error('A5 应答过短');
+  const status = content[0];
+  const len = content[1] | (content[2] << 8);
+  if (len !== content.length - 3) throw new Error('A5 状态/数据长度格式不正确');
+  return { status, data: content.slice(3) };
+}
+
+function a5Text(data, field) {
+  if (!data || data.length === 0 || data.length > 64) throw new Error(field + '长度不正确');
+  let end = data.length;
+  while (end > 0 && data[end - 1] === 0) end--;
+  if (end === 0) throw new Error(field + '为空');
+  for (let i = 0; i < end; i++) {
+    if (data[i] < 0x21 || data[i] > 0x7e) throw new Error(field + '包含无效字符');
+  }
+  return new TextDecoder('ascii').decode(data.subarray(0, end));
+}
+
+function isE2OrE2sAscii(data, start, end) {
+  const len = end - start;
+  if (len === 2) return data[start] === 0x45 && data[start + 1] === 0x32;
+  if (len === 3) return data[start] === 0x45 && data[start + 1] === 0x32 && data[start + 2] === 0x53;
+  return false;
+}
+
+function isSupportedModel(model) {
+  if (isE2OrE2sAscii(model, 0, model.length)) return true;
+  if (model.length < 9 || model[0] !== 1) return false;
+  const typeLen = u16le(model, 1);
+  if (typeLen < 1 || typeLen > 4) return false;
+  const name = typeLen + 3;
+  if (model.length < name + 5 || model[name] !== 2) return false;
+  const nameLen = u16le(model, name + 1);
+  if (nameLen < 2 || nameLen !== model.length - name - 3) return false;
+  const start = name + 3;
+  let end = model.length;
+  while (end > start && model[end - 1] === 0) end--;
+  return isE2OrE2sAscii(model, start, end);
+}
+
+async function a5Query(child) {
+  const content = await stockRequest(1, child, new Uint8Array(0), 3000);
+  const r = a5ParseReply(content);
+  if (r.status !== 1) throw new Error(`查询 (1,${child}) 失败`);
+  return r.data;
+}
+
+async function a5Handshake() {
+  const chars = '0123456789abcdef';
+  const rnd = crypto.getRandomValues(new Uint8Array(16));
+  const challenge = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) challenge[i] = chars.charCodeAt(rnd[i] & 15);
+  const req = new Uint8Array(3 + 16);
+  req[0] = 1;
+  req[1] = 16;
+  req[2] = 0;
+  req.set(challenge, 3);
+  const content = await stockRequest(1, 23, req, 5000);
+  const r = a5ParseReply(content);
+  if (r.status !== 1) throw new Error('握手失败 status=' + r.status);
+  let seen = 0;
+  let off = 0;
+  const data = r.data;
+  while (off < data.length) {
+    if (data.length - off < 3) throw new Error('握手参数头不完整');
+    const id = data[off];
+    const len = u16le(data, off + 1);
+    off += 3;
+    if (id < 1 || id > 4 || (seen & (1 << id)) || len === 0 || len > data.length - off) {
+      throw new Error('握手参数格式不正确');
+    }
+    if (id === 1) {
+      if (len !== 16) throw new Error('握手 challenge 长度不匹配');
+      for (let i = 0; i < len; i++) if (data[off + i] !== challenge[i]) throw new Error('握手 challenge 不匹配');
+    }
+    seen |= 1 << id;
+    off += len;
+  }
+  if ((seen & 0x0e) !== 0x0e) throw new Error('握手缺少必要参数');
+}
+
+function isStockVersion(v) {
+  return !!v && /^\d+\.\d+\.\d+$/.test(v);
+}
+
+async function stockInspect(silent) {
+  await a5Handshake();
+  const sn = a5Text(await a5Query(2), '序列号');
+  const model = await a5Query(8);
+  if (!isSupportedModel(model)) throw new Error('不支持的设备型号（仅支持 E2 / E2S）');
+  const version = a5Text(await a5Query(7), '版本');
+  const batt = await a5Query(11);
+  const rawBatt = batt.length >= 4 ? u32le(batt, 0) : (batt.length >= 2 ? u16le(batt, 0) : -1);
+  const pct = rawBatt >= 0 ? Math.floor(rawBatt / 10) : -1;
+  if (!silent) {
+    log(`原厂设备信息：版本 ${version} 型号 E2/E2S 电量 ${pct >= 0 ? pct + '%' : '?'} SN长度 ${sn.length}`, 'ok');
+  }
+  renderDeviceInfo([
+    ['固件模式', '原厂固件 (A5 FF00)'],
+    ['版本', version],
+    ['型号', 'E2 / E2S'],
+    ['电量', pct >= 0 ? pct + '%' : '未知'],
+    ['序列号', sn.slice(0, 3) + '***' + sn.slice(-2)],
+  ]);
+  return { sn, version, rawBattery: rawBatt, battery: pct };
+}
+
+async function runStockFlash() {
+  const fw = firmware;
+  if (!fw) throw new Error('未选择固件');
+  if (fw.bytes.length < 0x1000 || fw.bytes.length > 0x1f0000 || fw.bytes[0] !== 0xe9) {
+    throw new Error('镜像校验失败（需 ESP32 app .bin，且 ≤ 0x1F0000）');
+  }
+  setStage('原厂 A5 握手与检查…', 0);
+  const info = await stockInspect(true);
+  if (!isStockVersion(info.version)) {
+    throw new Error(`当前版本 ${info.version} 不是原厂固件，仅原厂固件允许 A5 刷入`);
+  }
+  if (info.rawBattery < 0 || info.battery < 20) {
+    throw new Error(`电量 ${info.battery}%，需 ≥20%`);
+  }
+  const maxLenBytes = await a5Query(20);
+  const maxLen = maxLenBytes.length >= 4 ? u32le(maxLenBytes, 0) : (maxLenBytes.length >= 2 ? u16le(maxLenBytes, 0) : -1);
+  if (maxLen < 200 || maxLen > 5000) throw new Error('设备 maxLen 无效：' + maxLen);
+  const chunk = Math.min(maxLen - 18, 4096);
+  if (chunk < 256) throw new Error('计算 chunk 过小：' + chunk);
+  const maxCacheBytes = await a5Query(32);
+  const maxCache = maxCacheBytes.length >= 4 ? u32le(maxCacheBytes, 0) : (maxCacheBytes.length >= 2 ? u16le(maxCacheBytes, 0) : -1);
+  if (maxCache < 1) throw new Error('设备 maxCache 无效');
+
+  log(`A5 参数：原厂 ${info.version} 电量 ${info.battery}% maxLen=${maxLen} chunk=${chunk} maxCache=${maxCache} 分片=${stock.partSize} B`, 'info');
+  setStage('启动写入…', 0.01);
+  const startContent = new Uint8Array(8 + 4);
+  startContent.set([1, 2, 0, 1, 0, 2, 4, 0], 0);
+  startContent.set(le32(fw.bytes.length), 8);
+  let ack;
+  try {
+    ack = a5ParseReply(await stockRequest(2, 1, startContent, 15000));
+  } catch (e) {
+    throw new Error('起始指令 (2,1) 无应答：' + e.message);
+  }
+  if (ack.status !== 1) throw new Error('设备拒绝写入，status=' + ack.status);
+
+  const totalChunks = Math.ceil(fw.bytes.length / chunk);
+  log(`开始分块传输：共 ${totalChunks} 块`, 'info');
+  let index = 1, resumes = 0;
+  const startMs = performance.now();
+  let lastUi = 0;
+  while (index <= totalChunks) {
+    if (cancelRequested) throw new Error('已取消');
+    const offset = (index - 1) * chunk;
+    const length = Math.min(chunk, fw.bytes.length - offset);
+    const content = new Uint8Array(4 + length);
+    content[0] = index & 0xff;
+    content[1] = (index >>> 8) & 0xff;
+    content[2] = length & 0xff;
+    content[3] = (length >>> 8) & 0xff;
+    content.set(fw.bytes.subarray(offset, offset + length), 4);
+    let reply;
+    try {
+      reply = a5ParseReply(await stockRequest(2, 3, content, 20000));
+    } catch (e) {
+      throw new Error(`分块 ${index}/${totalChunks} 无应答：${e.message}`);
+    }
+    if (reply.status === 1) {
+      index++;
+      const now = performance.now();
+      if (now - lastUi >= 150 || index > totalChunks) {
+        lastUi = now;
+        const doneBytes = Math.min((index - 1) * chunk, fw.bytes.length);
+        const sec = Math.max(0.1, (now - startMs) / 1000);
+        setStage(`传输固件 ${doneBytes} / ${fw.bytes.length} B（${((doneBytes / 1024) / sec).toFixed(1)} KB/s）`, 0.02 + 0.92 * (doneBytes / fw.bytes.length));
+      }
+      continue;
+    }
+    const resume = reply.data.length >= 4 ? u32le(reply.data, 0) : -1;
+    if (resume >= 1 && resume <= totalChunks && ++resumes <= 8) {
+      log(`分块 ${index}/${totalChunks} 状态=${reply.status}，回退续传 → ${resume}（第 ${resumes} 次）`, 'warn');
+      index = resume;
+      continue;
+    }
+    throw new Error(`分块 ${index}/${totalChunks} 被拒 status=${reply.status} resume=${resume}`);
+  }
+
+  const secs = Math.max(0.1, (performance.now() - startMs) / 1000);
+  log(`A5 数据传输完成：${fw.bytes.length} B，耗时 ${secs.toFixed(1)} s，均速 ${((fw.bytes.length / 1024) / secs).toFixed(1)} KB/s`, 'ok');
+  setStage('结束上传并校验…', 0.96);
+  try {
+    const endReply = a5ParseReply(await stockRequest(2, 2, new Uint8Array(0), 20000));
+    log(`结束指令 (2,2) 应答 status=${endReply.status}`, 'info');
+  } catch (e) {
+    log('结束指令 (2,2) 应答丢失，继续触发升级流程', 'warn');
+  }
+
+  // 触发升级：原厂 (1,19) 经由原厂队列，可能丢包；使用新会话握手后重试
+  setStage('触发升级并重启…', 0.98);
+  stock.ready = false;
+  try { device.gatt.disconnect(); } catch (e) {}
+  await sleep(700);
+
+  let triggerDispatched = false;
+  let triggerConfirmed = false;
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3 && !cancelRequested; attempt++) {
+    let sentThisAttempt = false;
+    try {
+      server = await withTimeout(device.gatt.connect(), 10000, '重连原厂设备');
+      await setupStock();
+      await a5Handshake();
+      setStage(`触发升级（第 ${attempt} 次）…`, 0.99);
+      sentThisAttempt = true;
+      const tr = a5ParseReply(await stockRequest(1, 19, new Uint8Array(0), 8000));
+      log(`OTA 触发 (1,19) 第 ${attempt} 次应答 status=${tr.status}`, 'ok');
+      triggerConfirmed = true;
+      triggerDispatched = true;
+      break;
+    } catch (e) {
+      lastErr = e;
+      if (sentThisAttempt) triggerDispatched = true;
+      log(`OTA 触发第 ${attempt} 次异常：${e.message}`, 'warn');
+      if (triggerDispatched && !sentThisAttempt) break;
+      try { if (device.gatt.connected) device.gatt.disconnect(); } catch (e2) {}
+      await sleep(2000);
+    }
+  }
+  if (!triggerConfirmed && !triggerDispatched) {
+    throw new Error('未能触发重启：' + (lastErr ? lastErr.message : '未知错误'));
+  }
+  log('A5 刷入与触发完成，请等待设备重启（通常不再提供原厂 A5 服务）', 'ok');
+  setStage('刷写已触发，等待设备重启 ✔', 1);
+}
+
+/* ================= 事件绑定 ================= */
+$('btnConnect').addEventListener('click', connect);
+$('btnDisconnect').addEventListener('click', async () => {
+  if (flashing) return;
+  await disconnect();
+  log('已断开连接');
+});
+
+$('btnInfo').addEventListener('click', async () => {
+  try {
+    if (mode === 'reader') await readerQueryInfo(false);
+    else if (mode === 'stock') await stockInspect(false);
+    else log('未连接', 'warn');
+  } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnStatus').addEventListener('click', async () => {
+  try { await readerQueryStatus(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnSettings').addEventListener('click', async () => {
+  try { await readerQuerySettings(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnSyncTime').addEventListener('click', async () => {
+  try { await readerSyncTime(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnSyncWeather').addEventListener('click', async () => {
+  try { await syncWeatherNow(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+$('btnWifiSave').addEventListener('click', async () => {
+  try { await readerPushWifiConfig(); } catch (e) { log(e.message || String(e), 'err'); }
+});
+
+async function readerScanWifi() {
+  if (!reader) throw new Error('未连接');
+  const pill = $('wifiPill');
+  pill.textContent = '正在扫描 WiFi…';
+  pill.className = 'pill warn';
+  clearReaderQueue();
+  await readerWrite(new Uint8Array([0x7e]), true);
+  const rsp = await waitReaderNotify((a) => a[0] === 0x7e, 10000, '扫描 WiFi');
+  if (rsp.length < 2 || rsp[1] !== 0) {
+    throw new Error('设备扫描 WiFi 失败：' + stText(rsp.length >= 2 ? rsp[1] : 0xff));
+  }
+  const text = new TextDecoder().decode(rsp.slice(2));
+  const list = text.split('\n').map((s) => s.trim()).filter(Boolean);
+  const sel = $('wifiScanList');
+  sel.innerHTML = '<option value="">— 选择扫描到的 WiFi（也可在下方手动填写）—</option>';
+  for (const ssid of list) {
+    const o = document.createElement('option');
+    o.value = ssid;
+    o.textContent = ssid;
+    sel.appendChild(o);
+  }
+  sel.classList.remove('hidden');
+  if (list.length) {
+    sel.value = list[0];
+    $('wifiSsid').value = list[0];
+  }
+  pill.textContent = list.length ? `扫描到 ${list.length} 个 WiFi` : '未扫描到 WiFi';
+  pill.className = 'pill ' + (list.length ? 'ok' : 'warn');
+  log(`扫描到 ${list.length} 个 WiFi：${list.join(' / ') || '无'}`, list.length ? 'ok' : 'warn');
+}
+
+$('btnWifiScan').addEventListener('click', async () => {
+  try {
+    await readerScanWifi();
+  } catch (e) {
+    log('扫描 WiFi 失败：' + (e.message || e), 'err');
+    $('wifiPill').textContent = '扫描失败';
+    $('wifiPill').className = 'pill err';
+  } finally {
+    updateUI();
+  }
+});
+
+$('wifiScanList').addEventListener('change', (e) => {
+  if (e.target.value) {
+    $('wifiSsid').value = e.target.value;
+  }
+});
+
+const FW_DOCS = {
+  'miaopaper_e2_e2s_1.6.27.bin': {
+    title: '1.6.27-custom（本仓库最新稳定版）',
+    subtitle: '作者：本仓库维护（B站 UID 3546735544634024） · 适用于 E2 / E2S（8 MB Flash）',
+    features: [
+      'WiFi 连接提速：记住上次成功信道，下次直接从该信道快速扫描并直连已保存 SSID，连接等待从 20 秒缩短到 10 秒。',
+      '天气获取：连接/读取超时放宽到 10 秒，失败自动重试一次，解决“时间已同步 · 天气获取失败”。',
+      '修复测速/朗读“预留失败 二次=0”：朗读音频环 24 KB 与上传缓冲 8 KB 改为按需堆分配，内部堆从 121 KB 增到约 153 KB，91 KB 引擎工作区可与蓝牙共存。',
+      '修复 1.6.22 误裁剪 mbedTLS 算法导致的 WiFi 连不上（“联网失败，请检查 WiFi 配置”）与 WiFi 传文件失败：恢复 SHA1/MD5/PKCS5/CCM/PKCS1_V15 等。',
+      '修复设置→测速显示“预留失败 二次=0”：测速前先让出蓝牙内存，并把安全余量阈值从 32 KB 降到 12 KB。',
+      '阅读字号恢复 10/12/14 三档（10px 回归，移除 16px），小字更不容易显示不全。',
+      '下棋（中国象棋）时不再显示右上角电量栏，避免与棋盘/按键提示重叠。',
+      '中国象棋：9×10 大棋盘 + 汉字棋子（红方黑底白字 / 黑方白底黑字），键位 ◀▶左右、○上、×下、▭落子、长按▭重开。',
+      '联机象棋：近距离两台喵喵机 WiFi 直连（主机热点 MPP-E2-CHESS / 加入）；远距离选择「服务器联机」自动匹配对手（WiFi+HTTPS 连线上后端，无需手机）。',
+      '围棋：9×9 本地双人，含提子、禁自杀、简单劫、长按○停一手、双停数子判胜负。',
+      '五子棋 15×15 人机、计算器新键位（◀▶左右、○上、×下、▭确认、长按▭清除）。',
+      '今日天气 + WiFi 自动对时：网页保存 WiFi（支持自动扫描选择或手动填写），开机/解锁后自动联网。',
+      '设置 → 全刷频率可调：每 10/20/50/100/200 次局刷或关闭（仅手动全刷），减少频繁全刷对屏幕的损耗。',
+      '闹钟：亮屏/阅读/充电/蓝牙连接时也会到点响铃，设置自动保存；深睡到点唤醒响铃。',
+      '移除推箱子与猜数字；包含 1.6.6 字库崩溃修复、1.6.12 启动内存修复、1.6.14 BLE 路由修复。',
+    ],
+    pros: [
+      '功能最全、修复最完整，推荐直接刷入。',
+      'WiFi 直连象棋无需手机；天气/时间脱离手机自动更新。',
+      '支持网页端 0x50..0x54 原地自更新与 0x79..0x7E 扩展指令。',
+    ],
+    cons: [
+      '为容纳四套字库与 HTTPS 联机，已关闭运行日志输出与断言，体积剩余约 170 KB。',
+      '语音 TTS 模型需从 SD 卡回灌，朗读前需等待加载。',
+      '仅适用于 8 MB Flash 的 E2/E2S；仅支持 2.4 GHz WiFi。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.6.8.bin': {
+    title: '1.6.8-custom（旧版稳定版）',
+    subtitle: '作者：本仓库维护 · 适用于 E2 / E2S',
+    features: [
+      '中国象棋（本地双人 / 手机网页桥接联机）、15×15 五子棋。',
+      '今日天气（手机网页推送）、网页客户端自动对时。',
+      '移除推箱子 / 猜数字；包含 1.6.6 字库崩溃修复。',
+    ],
+    pros: ['体积比 1.6.17 小，运行稳定。', '象棋/五子棋/天气基础功能齐全。'],
+    cons: [
+      '联机象棋需要手机网页桥接，不支持两台设备 WiFi 直连。',
+      '不支持设备自身 WiFi 自动对时/天气（无 0x7D/0x7E）。',
+      '没有围棋，也没有 1.6.12 之后的启动内存加固。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.6.6.bin': {
+    title: '1.6.6-custom（基础稳定版）',
+    subtitle: '作者：本仓库维护 · 适用于 E2 / E2S',
+    features: [
+      '修复压缩字库启动首帧崩溃回退原厂（字库表移 DRAM + 轻量 inflate）。',
+      '保留阅读、音乐、单词、壁纸、工具箱等基础定制功能。',
+    ],
+    pros: ['最稳定、体积最小（约 1.89 MB），适合只想要基础功能或排障回退。'],
+    cons: [
+      '没有象棋、围棋、五子棋、今日天气、WiFi 自动对时。',
+      '不支持 0x7C/0x7D/0x7E 等新扩展指令。',
+    ],
+  },
+  'miaopaper_v95_1.6.0_94BXY.bin': {
+    title: '94BXY v1.6.0 · 固件 v95（社区 @不了解地）',
+    subtitle: '作者：B站 @不了解地 / 94BXY 发布 · 非本仓库维护',
+    features: [
+      'E2 工具箱增强：工具/计时/游戏/休闲/诗书五大应用组，含深睡唤醒闹钟与 5 款墨水屏游戏。',
+      '10 槽壁纸与定时刷屏时钟、批量传书预检、音乐断点续播与约 100 KB/s 高速传输。',
+    ],
+    pros: ['社区功能丰富，配套 E2 工具箱 App（v26）体验完整。', '有大量壁纸/时钟/游戏扩展。'],
+    cons: [
+      '非本仓库维护，与本网页的 0x7C/0x7D/0x7E 等新指令不兼容。',
+      '没有 WiFi 直连象棋、围棋、设备 WiFi 自动对时/天气。',
+      '刷入后如需使用本仓库新功能，需要重新刷回本仓库固件。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.5.4_94BXY.bin': {
+    title: '94BXY v1.5.4-custom（社区上游版）',
+    subtitle: '作者：94BXY / 社区贡献者 · 非本仓库维护',
+    features: [
+      '四卡片主桌面：单词、小说、音乐、设置。',
+      '离线小说阅读（TXT/EPUB 上传）、离线音乐播放、离线背单词、3 槽壁纸与 5 款表盘。',
+    ],
+    pros: ['阅读/音乐/背单词体验成熟，界面简洁稳定。'],
+    cons: [
+      '没有象棋/围棋/五子棋/今日天气/扩展工具箱。',
+      '与本网页新扩展指令不兼容，刷后需重新刷回本仓库固件才能用新功能。',
+    ],
+  },
+  'miaopaper_e2_e2s_1.3.3_ZXG.bin': {
+    title: 'ZhengXieGang v1.3.3（原版电子书固件）',
+    subtitle: '作者：ZhengXieGang · 非本仓库维护',
+    features: ['原版电子书/工具箱固件，支持原厂 A5 与 0x50..0x54 刷入。', '体积最小（约 0.94 MB），运行轻量。'],
+    pros: ['轻量、稳定，适合纯阅读/背单词。'],
+    cons: [
+      '功能较基础，没有游戏、天气、WiFi 自动对时等扩展。',
+      '与本网页新扩展指令不兼容，需要配套原版 App 使用部分功能。',
+    ],
+  },
+};
+
+function openFwDoc() {
+  if (!firmware) return;
+  const key = (firmware.name || '').split('/').pop();
+  const d = firmware.doc || FW_DOCS[key] || {
+    title: firmware.name || '自定义固件',
+    subtitle: `版本 ${(firmware.desc && firmware.desc.version) || '未知'} · 工程 ${(firmware.desc && firmware.desc.project) || '未知'}`,
+    features: ['手动选择的本地固件，请确认来源可靠。'],
+    pros: ['由你自行选择，可能包含自定义修改。'],
+    cons: ['未收录说明，兼容性与功能需自行确认。'],
+  };
+  $('fwDocTitle').textContent = d.title || key;
+  $('fwDocSub').textContent = d.subtitle || '';
+  const body = $('fwDocBody');
+  body.innerHTML = '';
+  const sec = (cls, title, items) => {
+    if (!items || !items.length) return;
+    const div = document.createElement('div');
+    div.className = 'doc-sec ' + (cls || '');
+    const h = document.createElement('h4');
+    h.textContent = title;
+    div.appendChild(h);
+    const ul = document.createElement('ul');
+    for (const it of items) {
+      const li = document.createElement('li');
+      li.textContent = it;
+      ul.appendChild(li);
+    }
+    div.appendChild(ul);
+    body.appendChild(div);
+  };
+  sec('', '功能说明', d.features);
+  sec('doc-good', '优点', d.pros);
+  sec('doc-bad', '缺点 / 注意事项', d.cons);
+  const note = document.createElement('div');
+  note.className = 'doc-note';
+  note.textContent = '刷机前请确认设备电量 ≥ 20%（或接充电器）、不要断电；社区/他人固件由原作者维护，刷机后可在刷机页重新选择本仓库稳定版。';
+  body.appendChild(note);
+  $('fwDocModal').classList.remove('hidden');
+}
+
+async function setFirmwareFromBuffer(name, arrayBuffer, note) {
+  firmware = null;
+  renderFwInfo();
+  try {
+    const buf = new Uint8Array(arrayBuffer);
+    if (buf.length > 4 * 1024 * 1024) throw new Error('文件过大（上限 4 MB）');
+    if (buf[0] !== 0xe9) throw new Error('不是 ESP32 app 镜像（首字节不是 0xE9）');
+    const desc = parseEspImage(buf) || {};
+    const sha = await sha256Bytes(buf);
+    firmware = { name, bytes: buf, sha, desc, doc: FW_DOCS[name] || null };
+    renderFwInfo();
+    log(`已加载固件：${name} ${buf.length} B，版本 ${desc.version || '?'}，工程 ${desc.project || '?'}${note ? '（' + note + '）' : ''}`, 'ok');
+  } catch (err) {
+    log('加载固件失败：' + (err.message || err), 'err');
+    firmware = null;
+    renderFwInfo();
+  }
+}
+
+$('fwFile').addEventListener('change', async (e) => {
+  const f = e.target.files && e.target.files[0];
+  $('fwPreset').value = '';
+  firmware = null;
+  renderFwInfo();
+  if (!f) return;
+  await setFirmwareFromBuffer(f.name, await f.arrayBuffer());
+});
+
+$('fwPreset').addEventListener('change', async (e) => {
+  const url = e.target.value;
+  if (!url) return;
+  if (flashing) { e.target.value = ''; return; }
+  $('fwFile').value = '';
+  firmware = null;
+  renderFwInfo();
+  $('fwInfo').textContent = '正在下载内置固件…';
+  try {
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const ab = await resp.arrayBuffer();
+    await setFirmwareFromBuffer(url.split('/').pop(), ab, '内置稳定固件');
+    if (firmware) openFwDoc();
+  } catch (err) {
+    log('下载内置固件失败：' + (err.message || err), 'err');
+    firmware = null;
+    renderFwInfo();
+  }
+});
+
+$('btnFlash').addEventListener('click', async () => {
+  if (flashing) return;
+  if (!device || !device.gatt.connected) { log('请先连接设备', 'warn'); return; }
+  if (!firmware) { log('请先选择固件', 'warn'); return; }
+  flashing = true;
+  cancelRequested = false;
+  updateUI();
+  setStage('准备刷机…', 0);
+  try {
+    if (mode === 'reader') {
+      await runReaderOta();
+    } else if (mode === 'stock') {
+      await runStockFlash();
+    } else {
+      throw new Error('未知固件模式');
+    }
+    log('刷机流程结束', 'ok');
+  } catch (e) {
+    log('刷机失败：' + (e && e.message ? e.message : e), 'err');
+    setStage('失败：' + (e && e.message ? e.message : e), 0);
+    if (mode === 'reader' && reader && !cancelRequested) {
+      try { await readerWrite(new Uint8Array([0x54]), true); log('已发送中止指令 0x54', 'warn'); } catch (e2) {}
+    }
+  } finally {
+    flashing = false;
+    updateUI();
+  }
+});
+
+$('btnCancel').addEventListener('click', async () => {
+  if (!flashing) return;
+  cancelRequested = true;
+  log('请求取消…', 'warn');
+  if (mode === 'reader' && reader) {
+    try { await readerWrite(new Uint8Array([0x54]), true); log('已发送中止指令 0x54', 'warn'); } catch (e) {}
+  }
+});
+
+$('btnClearLog').addEventListener('click', () => { $('log').innerHTML = ''; });
+$('btnFwDoc').addEventListener('click', () => openFwDoc());
+$('btnFwDocClose').addEventListener('click', () => $('fwDocModal').classList.add('hidden'));
+$('fwDocModal').addEventListener('click', (e) => {
+  if (e.target === $('fwDocModal')) $('fwDocModal').classList.add('hidden');
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') $('fwDocModal').classList.add('hidden');
+});
+
+if (!navigator.bluetooth) {
+  log('当前浏览器不支持 Web Bluetooth。请使用桌面版 Chrome / Edge，并通过 localhost 或 HTTPS 打开。', 'err');
+} else {
+  log('就绪：点击「扫描并连接」选择设备（MPP_E2S / Paperang_E2 / Paperang_E2S）', 'info');
+}
+try {
+  const w = JSON.parse(localStorage.getItem('mp_wifi_cfg') || 'null');
+  if (w) {
+    $('wifiSsid').value = w.ssid || '';
+    $('wifiPass').value = w.pass || '';
+    $('wifiCity').value = w.city || '北京';
+  }
+} catch (e) {}
+updateUI();
+</script>
+
+</body>
+</html>

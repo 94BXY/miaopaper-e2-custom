@@ -17,6 +17,7 @@
  * 但仍要放 mp_ui_state_t ~800 B + mp_page_t ~470 B + 调用深度）。
  */
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "mp_ble.h"
@@ -177,3 +178,25 @@ uint8_t mp_app_dirty(void);
 /* 取视图模型（渲染前由 mp_app 自己用；也供诊断工具调用）。
  * 返回 false 表示当前状态无法生成（例如未初始化）。 */
 bool mp_app_view(mp_ui_state_t *out);
+
+/* ---- WiFi 上传（mp_wifi.c 的 HTTP 任务通过 app 任务桥接调用） ---------- */
+typedef struct {
+    uint8_t type;      /* 0=书 1=字库 2=锁屏图 3=媒体 */
+    uint8_t enc;       /* 书：0=ASCII 1=GB2312 */
+    uint8_t dir_id;    /* 媒体：0=music 1=vocab 2=vocab_audio 3=tts */
+    uint32_t total;
+    char name[64];     /* 书名或媒体文件名（已 URL 解码） */
+} mp_wifi_up_desc_t;
+
+/* 以下函数都只能在 app 任务里调用，返回 mp_ble.h 的 MP_ST_*。 */
+int mp_app_wifi_up_begin(const mp_wifi_up_desc_t *d);
+int mp_app_wifi_up_write(const void *data, size_t len);
+int mp_app_wifi_up_end(void);
+void mp_app_wifi_up_abort(void);
+int mp_app_wifi_status(char *out, size_t cap);
+int mp_app_wifi_books(char *out, size_t cap);
+int mp_app_wifi_set_time(uint32_t unix_s, uint16_t year, uint8_t month,
+                         uint8_t day, uint8_t week);
+
+/* WiFi 联网 SNTP 对时（本地墙钟秒，app 任务上下文）。 */
+void mp_app_net_set_time(uint32_t local_unix);

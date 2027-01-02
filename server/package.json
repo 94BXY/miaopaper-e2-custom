@@ -1,0 +1,9 @@
+{
+  "name": "miaopaper-e2-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Miaopaper E2 web tools and online Chinese chess / gomoku relay",
+  "engines": {
+    "node": ">=20"
+  }
+}

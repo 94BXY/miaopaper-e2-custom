@@ -27,6 +27,7 @@
 
 #include "gfx.h"
 #include "mp_custom.h"
+#include "mp_extra.h"
 #include "mp_font.h"
 #include "mp_hints.h"
 #include "text.h"
@@ -1290,17 +1291,24 @@ void mp_ui_book_info(uint8_t *fb, const mp_ui_state_t *st)
             bw = MP_INFO_BTN_W;
             x = MP_CONTENT_X + col * (MP_INFO_BTN_W + MP_INFO_BTN_GAP_X);
             y = MP_INFO_BTN_TOP + row * (MP_INFO_BTN_H + MP_INFO_BTN_GAP_Y);
-        } else if (i < 2u) {
-            /* 上排 2 颗（114 + 6 + 114 = 234）：目录 / 跳转 */
+        } else if (n == 5u && i < 2u) {
+            /* 上排 2 颗（114 + 6 + 114 = 234） */
             bw = MP_INFO_BTN_W;
             x = MP_CONTENT_X + (int)i * (MP_INFO_BTN_W + MP_INFO_BTN_GAP_X);
             y = MP_INFO_BTN_TOP;
-        } else {
-            /* 下排 3 颗（74 + 6 + 74 + 6 + 74 = 234）：重置进度 / 返回书库 / 删除本书 */
+        } else if (n == 5u) {
+            /* 下排 3 颗（74 + 6 + 74 + 6 + 74 = 234） */
             int col = (int)i - 2;
             bw = MP_INFO_BTN3_W;
             x = MP_CONTENT_X + col * (MP_INFO_BTN3_W + MP_INFO_BTN_GAP_X);
             y = MP_INFO_BTN_TOP + MP_INFO_BTN_H + MP_INFO_BTN_GAP_Y;
+        } else {
+            /* 6 颗 3+3：目录/跳转/重置进度 + 返回书库/删除本书/切换音色 */
+            int col = (int)i % 3;
+            int row = (int)i / 3;
+            bw = MP_INFO_BTN3_W;
+            x = MP_CONTENT_X + col * (MP_INFO_BTN3_W + MP_INFO_BTN_GAP_X);
+            y = MP_INFO_BTN_TOP + row * (MP_INFO_BTN_H + MP_INFO_BTN_GAP_Y);
         }
         int selected = ((int)st->sel == (int)i);
         int fg = selected ? 0 : 1;
@@ -1939,7 +1947,7 @@ void mp_ui_clear(uint8_t *fb)
     gfx_clear(fb, 0);
 }
 
-void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
+static void mp_ui_render_base(const mp_ui_state_t *st, uint8_t *fb)
 {
     if (!fb) {
         return;
@@ -1987,6 +1995,22 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
     }
     if (st->screen == MP_SCREEN_CLOCK_SETTING) {
         mp_custom_render_clock_setting(fb, st, st->lock_img, st->lock_valid != 0);
+        return;
+    }
+    if (st->screen == MP_SCREEN_TOOLBOX) {
+        mp_custom_render_toolbox(fb, st);
+        return;
+    }
+    if (st->screen == MP_SCREEN_POMODORO) {
+        mp_custom_render_pomodoro(fb, st);
+        return;
+    }
+    if (st->screen == MP_SCREEN_CALCULATOR) {
+        mp_custom_render_calculator(fb, st);
+        return;
+    }
+    if (st->screen == MP_SCREEN_EXTRA) {
+        mp_extra_render(fb, st);
         return;
     }
     if (st->screen == MP_SCREEN_LOW_BATT) {
@@ -2061,5 +2085,33 @@ void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
         mp_ui_backlight_popup(fb, st);
     } else if (st->charge_popup) {
         mp_ui_charge_popup(fb, st);
+    }
+}
+
+/* 居中临时提示浮层（朗读状态/失败原因等），不改变原页面布局，只是叠一层。 */
+static void mp_ui_toast_popup(uint8_t *fb, const mp_ui_state_t *st)
+{
+    if (!fb || !st || !st->toast_on || !st->toast_text || !st->toast_text[0]) {
+        return;
+    }
+    int tw = mp_ui_text_w(st->toast_text);
+    int w = tw + 24;
+    if (w < 96) w = 96;
+    if (w > 238) w = 238;
+    int x = (MP_FB_W - w) / 2;
+    int y = 46;
+    ui_rrect_fill(fb, x - 2, y - 2, w + 4, 34, 0);
+    ui_rrect_frame(fb, x, y, w, 30, 1);
+    ui_rrect_frame(fb, x + 1, y + 1, w - 2, 28, 1);
+    int tx = x + (w - tw) / 2;
+    if (tx < x + 2) tx = x + 2;
+    mp_ui_text(fb, tx, y + 7, st->toast_text, w - 4);
+}
+
+void mp_ui_render(const mp_ui_state_t *st, uint8_t *fb)
+{
+    mp_ui_render_base(st, fb);
+    if (fb && st && st->toast_on) {
+        mp_ui_toast_popup(fb, st);
     }
 }

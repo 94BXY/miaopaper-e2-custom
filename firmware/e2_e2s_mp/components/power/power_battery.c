@@ -3,7 +3,7 @@
  * 依据:DESIGN.md §10.1(采样)、§10.2(门限语义)、§10.3(深睡)。
  *
  * 硬件事实:ADC1_CH0 = GPIO1,12 bit,12 dB;Vbat = pin_mv × 2;
- * GPIO45 只在采样窗口内置 1(>120 ms)再清零;GPIO5 输入低 = charging
+ * GPIO45 只在采样窗口内置 1(对齐原厂 10 ms 稳定时间)再清零;GPIO5 输入低 = charging
  * (语义未确认,盘点 §8.5)。
  *
  * ADC 单位陷阱:IDF v6.1.1 的 adc_unit_t 是 {ADC_UNIT_1, ADC_UNIT_2},
@@ -12,11 +12,11 @@
  * unit==0 && ch==0,不匹配就置 valid=false 并返回错误(不 assert 卡死)。
  *
  * READER_ADC_OVERRIDE_MV > 0 时整条 ADC 路径不编译,直接用该 mV 作为电池
- * 电压,仅供 §15 #13 的低电验收。按 §10.1 公式 pct=(vbat+25-3500)*100/600
+ * 电压,仅供 §15 #13 的低电验收。按原厂公式 pct=(vbat-3500)*100/600
  * 换算,可得三档用例(详见 power_sample() 的注释):
  *   3400 mV → pct 0 → critical(启动 ALERT、上传 status 8)
- *   3495 mV → pct 3 → 仅 warning(可翻页、可上传)
- *   3800 mV → pct 54 → 正常
+ *   3500 mV → pct 0 → 仅 warning(可翻页、可上传)
+ *   3800 mV → pct 50 → 正常
  */
 #include "power.h"
 #include "power_filter.h"
@@ -39,7 +39,8 @@
 
 static const char *TAG = "power";
 
-#define ADC_SAMPLES 8
+#define ADC_SAMPLES 5             /* 原厂每次采样 5 次，去最大/最小后取中间 3 次均值 */
+#define ADC_DROP_RETRY_MAX 11     /* 原厂大幅下跌待确认时同一周期最多再采 10 轮 */
 #define VBAT_MAX_MV 4300          /* 超过视为分压/采样异常(§10.1) */
 
 /* GPIO5 内部上拉:**推断值,需真机确认**。盘点 §8.5 没有给出该脚的外部电路,
@@ -60,7 +61,7 @@ static power_status_t s_status;
 static uint16_t s_hist_mv;        /* 上一份合理读数,用于 vbat>4300 时沿用 */
 static bool s_hist_valid;
 RTC_DATA_ATTR static power_filter_rtc_t s_bat_rtc; /* 跨深睡持久化的电量防抖滤波状态 */
-static power_filter_run_t s_bat_run;               /* 单次开机周期内的插拔与步进时间戳 */
+static power_filter_run_t s_bat_run;               /* 单次开机周期内的滤波运行时上下文 */
 static volatile bool s_chg_irq_pending; /* GPIO5 充电电平翻转中断待处理标志 */
 static bool s_chg_irq_ok;         /* GPIO5 中断与轻睡唤醒是否已就绪 */
 static bool s_chg_armed_state;    /* 当前中断/轻睡唤醒所对应的稳定充电状态 */
@@ -315,46 +316,11 @@ int power_init(void)
     return 0;
 }
 
-void power_sample(void)
+#if READER_ADC_OVERRIDE_MV <= 0
+/* 读一轮 5 样本：去掉 1 个最高与 1 个最低后取中间 3 次四舍五入均值。
+ * 返回分压点电压 (mV)，全部失败返回 -1。 */
+static int adc_read_pin_mv(void)
 {
-    bool chg = charge_detect();
-    s_status.charging = chg;
-    if (s_chg_irq_ok && !s_chg_irq_pending && chg != s_chg_armed_state) {
-        charge_irq_arm(chg);
-    }
-
-#if READER_ADC_OVERRIDE_MV > 0
-    /* 验收路径:跳过 ADC 与 GPIO45,直接把宏值当作电池 mV。
-     * 这里没有真实分压点读数,pin_mv 按“分压比 1:2”反推,只为让 INFO/日志
-     * 字段非零且自洽(§15 #16 只约束真实 ADC 路径)。
-     *
-     * §15 #13 的取值(公式见 §10.1,门限见 §10.2):
-     *   3400 → pct 0  → critical:启动 ALERT,上传 0x90 status=8
-     *   3495 → pct 3  → 仅 warning:可翻页、可上传(3 在 [2,5) 内)
-     *   3800 → pct 54 → 正常(不是“仅警告”;原文用例与冻结公式矛盾)
-     * warning 且非 critical 的电压窗口是 3487..3504 mV(pct 2..4)。 */
-    int vbat = READER_ADC_OVERRIDE_MV;
-    s_status.pin_mv = (uint32_t)(vbat / 2);
-    apply_vbat(vbat);
-    ESP_LOGI(TAG, "override: pin=%u mV vbat=%d mV pct=%u%% valid=%d charging=%d",
-             (unsigned)s_status.pin_mv, vbat, s_status.percent, s_status.valid,
-             s_status.charging);
-#else
-    if (!s_adc || !s_cali) {
-        s_status.valid = false;
-        s_status.percent = 0;
-        s_status.pin_mv = 0;   /* 本周期没有 ADC 读数 */
-        return;
-    }
-
-#ifdef CONFIG_PM_ENABLE
-    if (s_pm_lock) {
-        (void)esp_pm_lock_acquire(s_pm_lock);
-    }
-#endif
-    gpio_set_level(BOARD_VBAT_EN_GPIO, 1);
-    vTaskDelay(pdMS_TO_TICKS(READER_ADC_SETTLE_MS));
-
     int sum = 0;
     int min_mv = 0;
     int max_mv = 0;
@@ -386,6 +352,88 @@ void power_sample(void)
         sum += mv;
         n++;
     }
+    if (n == 0) {
+        return -1;
+    }
+    if (n >= 3) {
+        return (sum - min_mv - max_mv + (n - 2) / 2) / (n - 2);
+    }
+    return (sum + n / 2) / n;
+}
+#endif
+
+void power_sample(void)
+{
+    bool chg = charge_detect();
+    s_status.charging = chg;
+    if (s_chg_irq_ok && !s_chg_irq_pending && chg != s_chg_armed_state) {
+        charge_irq_arm(chg);
+    }
+
+#if READER_ADC_OVERRIDE_MV > 0
+    /* 验收路径:跳过 ADC 与 GPIO45,直接把宏值当作电池 mV。
+     * 这里没有真实分压点读数,pin_mv 按“分压比 1:2”反推,只为让 INFO/日志
+     * 字段非零且自洽(§15 #16 只约束真实 ADC 路径)。
+     *
+     * 按原厂公式 pct=(vbat-3500)*100/600:
+     *   3400 → pct 0  → critical:启动 ALERT,上传 0x90 status=8
+     *   3520 → pct 3  → 仅 warning:可翻页、可上传
+     *   3800 → pct 50 → 正常 */
+    int vbat = READER_ADC_OVERRIDE_MV;
+    s_status.pin_mv = (uint32_t)(vbat / 2);
+    apply_vbat(vbat);
+    ESP_LOGI(TAG, "override: pin=%u mV vbat=%d mV pct=%u%% valid=%d charging=%d",
+             (unsigned)s_status.pin_mv, vbat, s_status.percent, s_status.valid,
+             s_status.charging);
+#else
+    if (!s_adc || !s_cali) {
+        s_status.valid = false;
+        s_status.percent = 0;
+        s_status.pin_mv = 0;   /* 本周期没有 ADC 读数 */
+        return;
+    }
+
+#ifdef CONFIG_PM_ENABLE
+    if (s_pm_lock) {
+        (void)esp_pm_lock_acquire(s_pm_lock);
+    }
+#endif
+    gpio_set_level(BOARD_VBAT_EN_GPIO, 1);
+    vTaskDelay(pdMS_TO_TICKS(READER_ADC_SETTLE_MS));
+
+    int pin_mv = adc_read_pin_mv();
+    if (pin_mv < 0) {
+        gpio_set_level(BOARD_VBAT_EN_GPIO, 0);
+#ifdef CONFIG_PM_ENABLE
+        if (s_pm_lock) {
+            (void)esp_pm_lock_release(s_pm_lock);
+        }
+#endif
+        ESP_LOGE(TAG, "all %d ADC samples failed", ADC_SAMPLES);
+        s_status.valid = false;
+        s_status.percent = 0;
+        s_status.pin_mv = 0;   /* 本周期没有 ADC 读数 */
+        return;
+    }
+
+    /* 先记本次分压点读数,再套门限:apply_vbat() 可能因 vbat>4300 沿用历史
+     * 值,那时 pin_mv 仍应反映本次真实采样(§15 #16 要与万用表比对)。 */
+    s_status.pin_mv = (uint32_t)pin_mv;
+    apply_vbat(pin_mv * 2);
+
+    /* 原厂行为：若判定为 >9% 大幅下跌，同一采样周期内继续重新采样确认，
+     * 最多累计 11 轮（跨周期由 RTC 持久化的 drop_streak 计数）。 */
+    for (int round = 1;
+         round < ADC_DROP_RETRY_MAX && power_filter_drop_pending(&s_bat_rtc);
+         round++) {
+        int mv = adc_read_pin_mv();
+        if (mv < 0) {
+            break;
+        }
+        pin_mv = mv;
+        s_status.pin_mv = (uint32_t)pin_mv;
+        apply_vbat(pin_mv * 2);
+    }
 
     gpio_set_level(BOARD_VBAT_EN_GPIO, 0);
 #ifdef CONFIG_PM_ENABLE
@@ -394,27 +442,9 @@ void power_sample(void)
     }
 #endif
 
-    if (n == 0) {
-        ESP_LOGE(TAG, "all %d ADC samples failed", ADC_SAMPLES);
-        s_status.valid = false;
-        s_status.percent = 0;
-        s_status.pin_mv = 0;   /* 本周期没有 ADC 读数 */
-        return;
-    }
-
-    /* 有效采样数 >= 4 时去掉 1 个最高毛刺与 1 个最低毛刺再取四舍五入均值。 */
-    int pin_mv = (n >= 4)
-                     ? ((sum - min_mv - max_mv + (n - 2) / 2) / (n - 2))
-                     : ((sum + n / 2) / n);
-    int vbat_mv = pin_mv * 2;
-    /* 先记本次分压点读数,再套门限:apply_vbat() 可能因 vbat>4300 沿用历史
-     * 值,那时 pin_mv 仍应反映本次真实采样(§15 #16 要与万用表比对)。 */
-    s_status.pin_mv = (uint32_t)pin_mv;
-    apply_vbat(vbat_mv);
-    ESP_LOGI(TAG, "adc pin=%d mV vbat=%d mV raw=%u%% pct=%u%% off=%u mV valid=%d charging=%d",
+    ESP_LOGI(TAG, "adc pin=%d mV vbat=%d mV raw=%u%% pct=%u%% valid=%d charging=%d",
              pin_mv, s_status.mv, power_filter_raw_percent(s_status.mv),
-             s_status.percent, (unsigned)s_bat_rtc.chg_offset_mv,
-             s_status.valid, s_status.charging);
+             s_status.percent, s_status.valid, s_status.charging);
 #endif /* READER_ADC_OVERRIDE_MV > 0 */
 }
 

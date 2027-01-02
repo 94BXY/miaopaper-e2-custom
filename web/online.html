@@ -1,0 +1,827 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>联机象棋 / 五子棋 · 喵喵机 E2</title>
+<style>
+  :root {
+    --bg: #101418; --card: #171d24; --card2: #1f2731; --line: #2d3846;
+    --text: #e6edf3; --muted: #8b98a5; --accent: #4da3ff; --ok: #3fb950;
+    --warn: #d29922; --err: #f85149; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  header { padding: 18px 16px 6px; max-width: 760px; margin: 0 auto; }
+  header h1 { margin: 0 0 4px; font-size: 20px; }
+  header p { margin: 0; color: var(--muted); font-size: 13px; }
+  header a { color: var(--accent); text-decoration: none; }
+  main { max-width: 760px; margin: 0 auto; padding: 10px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+  h2 { margin: 0 0 10px; font-size: 15px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button { background: var(--accent); color: #06121f; border: 0; border-radius: 8px; padding: 8px 12px;
+    font-size: 13px; font-weight: 600; cursor: pointer; }
+  button.ghost { background: var(--card2); color: var(--text); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type=text] { background: var(--card2); border: 1px solid var(--line); border-radius: 8px;
+    color: var(--text); padding: 8px 10px; font-size: 14px; width: 130px; text-transform: uppercase; }
+  .pill { padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--line);
+    background: var(--card2); color: var(--muted); }
+  .pill.ok { color: var(--ok); border-color: var(--ok); }
+  .pill.warn { color: var(--warn); border-color: var(--warn); }
+  .pill.err { color: var(--err); border-color: var(--err); }
+  .hint { color: var(--muted); font-size: 12px; line-height: 1.6; }
+  .tab { background: var(--card2); color: var(--text); border: 1px solid var(--line); }
+  .tab.active { background: var(--accent); color: #06121f; border-color: var(--accent); }
+  .code { font-family: var(--mono); font-size: 20px; letter-spacing: 2px; color: var(--accent); }
+  .status { font-size: 14px; font-weight: 600; }
+  #boardWrap { display: flex; justify-content: center; }
+  canvas { width: 100%; max-width: 520px; border-radius: 10px; background: #f5f0e4; touch-action: manipulation; }
+  #log { font-family: var(--mono); font-size: 12px; background: #0c1014; border: 1px solid var(--line);
+    border-radius: 8px; padding: 8px; height: 110px; overflow: auto; white-space: pre-wrap; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>联机象棋 / 联机五子棋</h1>
+  <p><b>两台喵喵机联机：</b>双方各用一台喵喵机 + 手机/电脑打开本页：一方创建房间（执红）并连接自己的设备，另一方输入房间号加入（执黑）并连接自己的设备，两台设备即可远程对弈。也支持直接用浏览器棋盘走棋。<a href="/">← 返回设备工具</a></p>
+</header>
+<main>
+  <section class="card">
+    <h2>选择游戏与房间</h2>
+    <div class="row" style="margin-bottom:10px">
+      <button id="tabXq" class="tab active">中国象棋 9×10</button>
+      <button id="tabGm" class="tab">五子棋 15×15</button>
+    </div>
+    <div class="row" id="roomTools">
+      <button id="btnCreate">创建房间（红方/先手）</button>
+      <input id="joinCode" type="text" maxlength="6" placeholder="房间号">
+      <button id="btnJoin" class="ghost">加入房间（黑方/后手）</button>
+      <button id="btnRestart" class="ghost hidden">重新开始</button>
+      <button id="btnLeave" class="ghost hidden">离开房间</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <span class="hint">房间号</span><span id="roomCode" class="code">------</span>
+      <span id="rolePill" class="pill">未加入</span>
+      <span id="peerPill" class="pill">对方未加入</span>
+    </div>
+    <div id="statusText" class="status" style="margin-top:8px">选择游戏后创建或加入房间</div>
+    <div class="hint" style="margin-top:6px">把房间号发给对方，对方输入房间号点「加入房间」即可开始。浏览器双方轮流走棋，服务器只做房间与顺序同步。</div>
+  </section>
+
+  <section class="card hidden" id="bleCard">
+    <h2>喵喵机桥接（两台设备各连一台手机即可联机）</h2>
+    <div class="row">
+      <button id="btnBleConnect">连接本机喵喵机</button>
+      <button id="btnBleDisconnect" class="ghost" disabled>断开设备</button>
+      <span id="blePill" class="pill">未连接设备</span>
+    </div>
+    <div class="hint" style="margin-top:8px">
+      先创建/加入象棋房间（创建=执红，加入=执黑），再在喵喵机进入「工具箱 → 中国象棋 → 联机对战」，点上面的按钮连接设备（需桌面/安卓 Chrome，支持 Web Bluetooth）。
+      连接后本页会自动把设备设为当前房间执子方；设备走子同步到房间，对方走子自动下发到设备，两台喵喵机远程对弈。
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>棋盘</h2>
+    <div id="boardWrap"><canvas id="board" width="480" height="520"></canvas></div>
+    <div class="hint" id="boardHint" style="margin-top:8px">未加入房间</div>
+  </section>
+
+  <section class="card">
+    <h2>日志</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<script>
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const MAIN_SVC = '0000221f-0000-1000-8000-00805f9b34fb';
+const MAIN_CHR = '0000331f-0000-1000-8000-00805f9b34fb';
+
+const XQ_W = 9, XQ_H = 10, XQ_N = 90;
+const GM_N = 15, GM_CELLS = 225;
+
+const XQ_RED = ['', '车', '马', '相', '仕', '帅', '炮', '兵'];
+const XQ_BLACK = ['', '车', '马', '象', '士', '将', '炮', '卒'];
+
+let game = 'xiangqi';
+let roomCode = '';
+let role = '';
+let seq = -1;
+let moves = [];
+let pollTimer = null;
+let polling = false;
+let winner = 0;          // 0 无 / 1 红(先手) / 2 黑(后手)
+let xqSel = null;        // {x,y}
+let lastMove = null;
+let ble = { device: null, chr: null, connected: false };
+let forwarded = 0;       // 已转发给设备的走子数
+
+function log(msg) {
+  const el = $('log');
+  const t = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+  el.textContent += `[${t}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function api(path, opts) {
+  const r = await fetch(path, Object.assign({
+    headers: { 'Content-Type': 'application/json' },
+  }, opts || {}));
+  let j = null;
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+  return j;
+}
+
+/* ================= 象棋规则（与固件 mp_xiangqi.c 对齐） ================= */
+const xqSide = (v) => v >> 3;
+const xqType = (v) => v & 7;
+const xqMake = (side, type) => (side << 3) | type;
+
+function xqInit() {
+  const b = new Uint8Array(XQ_N);
+  const top = [1, 2, 3, 4, 5, 4, 3, 2, 1];
+  for (let x = 0; x < XQ_W; x++) {
+    b[0 * XQ_W + x] = xqMake(2, top[x]);
+    b[9 * XQ_W + x] = xqMake(1, top[x]);
+  }
+  b[2 * XQ_W + 1] = xqMake(2, 6);
+  b[2 * XQ_W + 7] = xqMake(2, 6);
+  b[7 * XQ_W + 1] = xqMake(1, 6);
+  b[7 * XQ_W + 7] = xqMake(1, 6);
+  for (let x = 0; x < XQ_W; x += 2) {
+    b[3 * XQ_W + x] = xqMake(2, 7);
+    b[6 * XQ_W + x] = xqMake(1, 7);
+  }
+  return b;
+}
+
+function xqInPalace(x, y, side) {
+  if (x < 3 || x > 5) return false;
+  return side === 1 ? (y >= 7 && y <= 9) : (y >= 0 && y <= 2);
+}
+
+function xqBetween(b, fx, fy, tx, ty) {
+  const dx = tx > fx ? 1 : tx < fx ? -1 : 0;
+  const dy = ty > fy ? 1 : ty < fy ? -1 : 0;
+  let x = fx + dx, y = fy + dy, n = 0;
+  while (x !== tx || y !== ty) {
+    if (b[y * XQ_W + x]) n++;
+    x += dx; y += dy;
+  }
+  return n;
+}
+
+function xqCanMoveBasic(b, fx, fy, tx, ty) {
+  if (fx < 0 || fx >= XQ_W || fy < 0 || fy >= XQ_H ||
+      tx < 0 || tx >= XQ_W || ty < 0 || ty >= XQ_H) return false;
+  if (fx === tx && fy === ty) return false;
+  const v = b[fy * XQ_W + fx];
+  if (!v) return false;
+  const side = xqSide(v), type = xqType(v);
+  const dst = b[ty * XQ_W + tx];
+  if (dst && xqSide(dst) === side) return false;
+  const dx = tx - fx, dy = ty - fy;
+  const adx = Math.abs(dx), ady = Math.abs(dy);
+  if (type === 1) {
+    if (dx !== 0 && dy !== 0) return false;
+    return xqBetween(b, fx, fy, tx, ty) === 0;
+  }
+  if (type === 2) {
+    if (!((adx === 1 && ady === 2) || (adx === 2 && ady === 1))) return false;
+    const lx = fx + (adx === 2 ? (dx > 0 ? 1 : -1) : 0);
+    const ly = fy + (ady === 2 ? (dy > 0 ? 1 : -1) : 0);
+    return b[ly * XQ_W + lx] === 0;
+  }
+  if (type === 3) {
+    if (adx !== 2 || ady !== 2) return false;
+    if (b[(fy + dy / 2) * XQ_W + (fx + dx / 2)] !== 0) return false;
+    return side === 1 ? ty >= 5 : ty <= 4;
+  }
+  if (type === 4) {
+    if (adx !== 1 || ady !== 1) return false;
+    return xqInPalace(tx, ty, side);
+  }
+  if (type === 5) {
+    if (adx + ady === 1) return xqInPalace(tx, ty, side);
+    if (dx === 0 && dst && xqSide(dst) !== side && xqType(dst) === 5) {
+      return xqBetween(b, fx, fy, tx, ty) === 0;
+    }
+    return false;
+  }
+  if (type === 6) {
+    if (dx !== 0 && dy !== 0) return false;
+    const n = xqBetween(b, fx, fy, tx, ty);
+    return dst ? n === 1 : n === 0;
+  }
+  if (type === 7) {
+    if (side === 1) {
+      if (dx === 0 && dy === -1) return true;
+      return fy <= 4 && dy === 0 && adx === 1;
+    }
+    if (dx === 0 && dy === 1) return true;
+    return fy >= 5 && dy === 0 && adx === 1;
+  }
+  return false;
+}
+
+function xqFindGeneral(b, side) {
+  const target = xqMake(side, 5);
+  for (let i = 0; i < XQ_N; i++) if (b[i] === target) return i;
+  return -1;
+}
+
+function xqInCheck(b, side) {
+  const gi = xqFindGeneral(b, side);
+  if (gi < 0) return true;
+  const gx = gi % XQ_W, gy = Math.floor(gi / XQ_W);
+  const enemy = side === 1 ? 2 : 1;
+  for (let i = 0; i < XQ_N; i++) {
+    const v = b[i];
+    if (!v || xqSide(v) !== enemy) continue;
+    const x = i % XQ_W, y = Math.floor(i / XQ_W);
+    if (xqCanMoveBasic(b, x, y, gx, gy)) return true;
+  }
+  return false;
+}
+
+function xqLegal(b, turn, fx, fy, tx, ty) {
+  if (!xqCanMoveBasic(b, fx, fy, tx, ty)) return false;
+  const v = b[fy * XQ_W + fx];
+  if (!v || xqSide(v) !== turn) return false;
+  const tmp = b.slice();
+  tmp[ty * XQ_W + tx] = v;
+  tmp[fy * XQ_W + fx] = 0;
+  return !xqInCheck(tmp, turn);
+}
+
+/* ================= 棋局回放 ================= */
+function replay() {
+  winner = 0;
+  lastMove = moves.length ? moves[moves.length - 1] : null;
+  if (game === 'xiangqi') {
+    const b = xqInit();
+    for (let i = 0; i < moves.length; i++) {
+      const m = moves[i];
+      const fx = m.from % XQ_W, fy = Math.floor(m.from / XQ_W);
+      const tx = m.to % XQ_W, ty = Math.floor(m.to / XQ_W);
+      const v = b[fy * XQ_W + fx];
+      const cap = b[ty * XQ_W + tx];
+      if (!v) continue;
+      b[ty * XQ_W + tx] = v;
+      b[fy * XQ_W + fx] = 0;
+      if (cap && xqType(cap) === 5) {
+        winner = (i % 2 === 0) ? 1 : 2;
+      }
+    }
+    return { type: 'xq', b };
+  }
+  const b = new Uint8Array(GM_CELLS);
+  for (let i = 0; i < moves.length; i++) {
+    const idx = moves[i].to;
+    if (idx < 0 || idx >= GM_CELLS || b[idx]) continue;
+    const c = (i % 2 === 0) ? 1 : 2;
+    b[idx] = c;
+    if (gomokuWin(b, idx % GM_N, Math.floor(idx / GM_N), c)) winner = c;
+  }
+  return { type: 'gm', b };
+}
+
+function gomokuWin(b, x, y, c) {
+  const dirs = [[1, 0], [0, 1], [1, 1], [1, -1]];
+  for (const [dx, dy] of dirs) {
+    let cnt = 1;
+    for (const s of [-1, 1]) {
+      for (let k = 1; k < 5; k++) {
+        const nx = x + dx * k * s, ny = y + dy * k * s;
+        if (nx < 0 || ny < 0 || nx >= GM_N || ny >= GM_N) break;
+        if (b[ny * GM_N + nx] !== c) break;
+        cnt++;
+      }
+    }
+    if (cnt >= 5) return true;
+  }
+  return false;
+}
+
+/* ================= 绘制 ================= */
+const canvas = $('board');
+const ctx = canvas.getContext('2d');
+let view = null;         // replay 结果
+let geom = null;         // {margin, cell}
+
+function resizeCanvas(w, h) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.maxWidth = w + 'px';
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+function render() {
+  view = replay();
+  if (game === 'xiangqi') {
+    const margin = 44, cell = 46;
+    const W = 8 * cell + margin * 2, H = 9 * cell + margin * 2;
+    if (canvas._w !== W) { canvas._w = W; resizeCanvas(W, H); }
+    geom = { margin, cell, W, H };
+    drawXiangqi(view.b);
+  } else {
+    const margin = 34, cell = 30;
+    const W = 14 * cell + margin * 2, H = W;
+    if (canvas._w !== W) { canvas._w = W; resizeCanvas(W, H); }
+    geom = { margin, cell, W, H };
+    drawGomoku(view.b);
+  }
+  updateStatus();
+}
+
+function drawXiangqi(b) {
+  const { margin, cell, W, H } = geom;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#f5f0e4';
+  ctx.fillRect(0, 0, W, H);
+  const x0 = margin, y0 = margin;
+  ctx.strokeStyle = '#5b4a36';
+  ctx.lineWidth = 1.4;
+  for (let r = 0; r < XQ_H; r++) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 + r * cell);
+    ctx.lineTo(x0 + 8 * cell, y0 + r * cell);
+    ctx.stroke();
+  }
+  for (let c = 0; c < XQ_W; c++) {
+    const x = x0 + c * cell;
+    ctx.beginPath();
+    if (c === 0 || c === XQ_W - 1) {
+      ctx.moveTo(x, y0); ctx.lineTo(x, y0 + 9 * cell);
+    } else {
+      ctx.moveTo(x, y0); ctx.lineTo(x, y0 + 4 * cell);
+      ctx.moveTo(x, y0 + 5 * cell); ctx.lineTo(x, y0 + 9 * cell);
+    }
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1;
+  const diag = (cx, cy) => {
+    const px = x0 + cx * cell, py = y0 + cy * cell;
+    ctx.beginPath();
+    ctx.moveTo(px - cell, py - cell); ctx.lineTo(px + cell, py + cell);
+    ctx.moveTo(px + cell, py - cell); ctx.lineTo(px - cell, py + cell);
+    ctx.stroke();
+  };
+  diag(4, 1); diag(4, 8);
+  ctx.fillStyle = '#8a7458';
+  ctx.font = '20px "KaiTi", "STKaiti", serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('楚 河', x0 + 2 * cell, y0 + 4.5 * cell);
+  ctx.fillText('汉 界', x0 + 6 * cell, y0 + 4.5 * cell);
+
+  for (let y = 0; y < XQ_H; y++) {
+    for (let x = 0; x < XQ_W; x++) {
+      const v = b[y * XQ_W + x];
+      if (!v) continue;
+      const px = x0 + x * cell, py = y0 + y * cell;
+      const side = xqSide(v), type = xqType(v);
+      const color = side === 1 ? '#b3261e' : '#1f1f1f';
+      ctx.beginPath();
+      ctx.arc(px, py, cell * 0.42, 0, Math.PI * 2);
+      ctx.fillStyle = '#fbf6ea';
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(px, py, cell * 0.35, 0, Math.PI * 2);
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = color;
+      ctx.font = `bold ${Math.round(cell * 0.55)}px "KaiTi", "STKaiti", "Microsoft YaHei", serif`;
+      ctx.fillText((side === 1 ? XQ_RED : XQ_BLACK)[type], px, py + 1);
+    }
+  }
+  if (lastMove) {
+    const lx = x0 + (lastMove.to % XQ_W) * cell;
+    const ly = y0 + Math.floor(lastMove.to / XQ_W) * cell;
+    ctx.strokeStyle = '#2e7d32';
+    ctx.lineWidth = 2.5;
+    ctx.strokeRect(lx - cell * 0.48, ly - cell * 0.48, cell * 0.96, cell * 0.96);
+  }
+  if (xqSel) {
+    const sx = x0 + xqSel.x * cell, sy = y0 + xqSel.y * cell;
+    ctx.strokeStyle = '#ff9800';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(sx, sy, cell * 0.47, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawGomoku(b) {
+  const { margin, cell, W, H } = geom;
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#e9c98f';
+  ctx.fillRect(0, 0, W, H);
+  const x0 = margin, y0 = margin;
+  ctx.strokeStyle = '#6b4f2a';
+  ctx.lineWidth = 1;
+  for (let i = 0; i < GM_N; i++) {
+    ctx.beginPath();
+    ctx.moveTo(x0, y0 + i * cell); ctx.lineTo(x0 + 14 * cell, y0 + i * cell);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x0 + i * cell, y0); ctx.lineTo(x0 + i * cell, y0 + 14 * cell);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#6b4f2a';
+  for (const [sx, sy] of [[3, 3], [3, 11], [11, 3], [11, 11], [7, 7]]) {
+    ctx.beginPath();
+    ctx.arc(x0 + sx * cell, y0 + sy * cell, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (let i = 0; i < GM_CELLS; i++) {
+    const v = b[i];
+    if (!v) continue;
+    const px = x0 + (i % GM_N) * cell, py = y0 + Math.floor(i / GM_N) * cell;
+    ctx.beginPath();
+    ctx.arc(px, py, cell * 0.42, 0, Math.PI * 2);
+    ctx.fillStyle = v === 1 ? '#1b1b1b' : '#fafafa';
+    ctx.fill();
+    ctx.strokeStyle = '#333';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  if (lastMove) {
+    const lx = x0 + (lastMove.to % GM_N) * cell;
+    const ly = y0 + Math.floor(lastMove.to / GM_N) * cell;
+    ctx.strokeStyle = '#e53935';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(lx, ly, cell * 0.2, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+/* ================= 状态显示 ================= */
+function turnRole() {
+  return (moves.length % 2 === 0) ? 'red' : 'black';
+}
+
+function updateStatus() {
+  const roleText = !role ? '未加入' : (role === 'red' ? '红方 / 先手' : '黑方 / 后手');
+  $('rolePill').textContent = roleText;
+  $('roomCode').textContent = roomCode || '------';
+  const peerText = !roomCode ? '对方未加入'
+    : ((role === 'red' ? peerOnline.black : peerOnline.red) ? '对方在线' : '等待对方加入');
+  $('peerPill').textContent = peerText;
+  $('peerPill').className = 'pill ' + ((roomCode && ((role === 'red' ? peerOnline.black : peerOnline.red))) ? 'ok' : '');
+  $('btnRestart').classList.toggle('hidden', !roomCode);
+  $('btnLeave').classList.toggle('hidden', !roomCode);
+  $('roomTools').querySelector('#btnCreate').disabled = !!roomCode;
+  $('btnJoin').disabled = !!roomCode;
+  $('joinCode').disabled = !!roomCode;
+  $('tabXq').disabled = !!roomCode;
+  $('tabGm').disabled = !!roomCode;
+  $('bleCard').classList.toggle('hidden', game !== 'xiangqi');
+
+  let txt = '';
+  if (!roomCode) {
+    txt = '选择游戏后创建或加入房间';
+  } else if (winner) {
+    const first = game === 'xiangqi' ? '红方' : '先手（黑）';
+    const second = game === 'xiangqi' ? '黑方' : '后手（白）';
+    txt = winner === 1 ? `${first}获胜！点「重新开始」再来一局` : `${second}获胜！点「重新开始」再来一局`;
+  } else {
+    const tr = turnRole();
+    const mine = role === tr;
+    const label = game === 'xiangqi'
+      ? (tr === 'red' ? '红方' : '黑方')
+      : (tr === 'red' ? '先手（黑子）' : '后手（白子）');
+    txt = mine ? `轮到你走棋（${label}）` : `等待对方走棋（${label}）`;
+    if (game === 'xiangqi' && role && ble.connected) {
+      txt += ` · 由本机喵喵机执${role === 'red' ? '红' : '黑'}走子`;
+    }
+  }
+  $('statusText').textContent = txt;
+
+  if (ble.connected) {
+    $('blePill').textContent = role ? `已连接 · 执${role === 'red' ? '红' : '黑'}` : '已连接设备';
+    $('blePill').className = 'pill ok';
+  }
+
+  let hint = '';
+  if (!roomCode) hint = '未加入房间';
+  else if (game === 'xiangqi') {
+    if (ble.connected && role) {
+      hint = `本机喵喵机执${role === 'red' ? '红' : '黑'}：设备上走子（◀▶ 横、▭ 下、× 上、○ 选/走），本页自动同步，对方走子自动下发设备。`;
+    } else if (ble.connected) {
+      hint = '已连接设备，请先创建/加入象棋房间以确定执红或执黑。';
+    } else {
+      hint = '点击己方棋子选中，再点击目标位置走子（已校验基本规则与将帅安全）；也可连接喵喵机由设备走子。';
+    }
+  } else {
+    hint = '点击棋盘空位落子，15×15 标准棋盘，五子连珠获胜。';
+  }
+  $('boardHint').textContent = hint;
+
+  const deviceControls = game === 'xiangqi' && ble.connected && !!role;
+  const canClick = !!roomCode && !winner && role === turnRole() && !deviceControls;
+  canvas.style.cursor = canClick ? 'pointer' : 'default';
+}
+
+/* ================= 房间与轮询 ================= */
+let peerOnline = { red: false, black: false };
+
+function stopPolling() {
+  if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+}
+
+function startPolling() {
+  stopPolling();
+  pollNow();
+  pollTimer = setInterval(pollNow, 700);
+}
+
+async function pollNow() {
+  if (!roomCode || polling) return;
+  polling = true;
+  try {
+    const st = await api(`/api/state?room=${encodeURIComponent(roomCode)}&role=${role}`);
+    peerOnline = st.online || { red: false, black: false };
+    if (st.seq !== seq) {
+      seq = st.seq;
+      moves = st.moves || [];
+      if (game === 'xiangqi') {
+        if (!ble.connected) xqSel = null;
+      }
+      render();
+      if (ble.connected && role && game === 'xiangqi') {
+        await forwardToDevice();
+      }
+    } else {
+      updateStatus();
+    }
+  } catch (e) {
+    log('同步失败：' + (e.message || e));
+  } finally {
+    polling = false;
+  }
+}
+
+async function sendToDevice(bytes) {
+  if (!ble.connected || !ble.chr) return false;
+  try {
+    if ((ble.chr.properties || {}).writeWithoutResponse) {
+      await ble.chr.writeValueWithoutResponse(new Uint8Array(bytes));
+    } else {
+      await ble.chr.writeValueWithResponse(new Uint8Array(bytes));
+    }
+    return true;
+  } catch (e) {
+    log('发送给设备失败：' + (e.message || e), 'err');
+    return false;
+  }
+}
+
+async function setDeviceSide(sideRole) {
+  if (!ble.connected || !ble.chr || !sideRole) return;
+  const side = sideRole === 'red' ? 1 : 2;
+  const ok = await sendToDevice([0x79, side]);
+  if (ok) {
+    forwarded = moves.length;
+    log(`已设置本机喵喵机执${sideRole === 'red' ? '红' : '黑'}方（设备棋盘已重置）`);
+  }
+  updateStatus();
+}
+
+async function forwardToDevice() {
+  if (!ble.connected || !ble.chr || !role || game !== 'xiangqi') return;
+  const mySide = role === 'red' ? 1 : 2;
+  for (let i = forwarded; i < moves.length; i++) {
+    const moverSide = (i % 2 === 0) ? 1 : 2;
+    if (moverSide === mySide) continue;
+    const m = moves[i];
+    const ok = await sendToDevice([0x7a, m.from, m.to]);
+    if (ok) {
+      log(`已把对方走子发给设备：${m.from} → ${m.to}`);
+    }
+  }
+  forwarded = moves.length;
+}
+
+async function createRoom() {
+  try {
+    const r = await api('/api/create', { method: 'POST', body: JSON.stringify({ game }) });
+    roomCode = r.room; role = r.role; seq = -1; moves = []; forwarded = 0; xqSel = null;
+    render(); startPolling();
+    log(`已创建${game === 'xiangqi' ? '象棋' : '五子棋'}房间 ${roomCode}，你是红方/先手`);
+    if (ble.connected && game === 'xiangqi') await setDeviceSide(role);
+  } catch (e) { log('创建房间失败：' + (e.message || e)); }
+}
+
+async function joinRoom() {
+  const code = ($('joinCode').value || '').trim().toUpperCase();
+  if (code.length !== 6) { log('请输入 6 位房间号'); return; }
+  try {
+    const r = await api('/api/join', { method: 'POST', body: JSON.stringify({ room: code }) });
+    roomCode = r.room; role = r.role; game = r.game; seq = -1; moves = []; forwarded = 0; xqSel = null;
+    syncTabs();
+    render(); startPolling();
+    log(`已加入${game === 'xiangqi' ? '象棋' : '五子棋'}房间 ${roomCode}，你是黑方/后手`);
+    if (ble.connected && game === 'xiangqi') await setDeviceSide(role);
+  } catch (e) {
+    log('加入房间失败：' + (e.message || e));
+  }
+}
+
+async function sendMove(from, to) {
+  if (!roomCode) return false;
+  try {
+    await api('/api/move', { method: 'POST', body: JSON.stringify({ room: roomCode, role, from, to }) });
+    await pollNow();
+    return true;
+  } catch (e) {
+    log('走子被拒绝：' + (e.message || e));
+    return false;
+  }
+}
+
+async function restartGame() {
+  if (!roomCode) return;
+  try {
+    await api('/api/restart', { method: 'POST', body: JSON.stringify({ room: roomCode, role }) });
+    xqSel = null; forwarded = 0;
+    await pollNow();
+    if (ble.connected && role && game === 'xiangqi') await setDeviceSide(role);
+    log('已重新开始');
+  } catch (e) { log('重开失败：' + (e.message || e)); }
+}
+
+function leaveRoom() {
+  stopPolling();
+  roomCode = ''; role = ''; seq = -1; moves = []; winner = 0; xqSel = null; forwarded = 0;
+  peerOnline = { red: false, black: false };
+  $('joinCode').value = '';
+  render();
+}
+
+/* ================= 棋盘点击 ================= */
+canvas.addEventListener('click', async (ev) => {
+  if (!roomCode || winner) return;
+  if (role !== turnRole()) return;
+  const rect = canvas.getBoundingClientRect();
+  const scale = geom.W / rect.width;
+  const px = (ev.clientX - rect.left) * scale;
+  const py = (ev.clientY - rect.top) * scale;
+  if (game === 'xiangqi') {
+    if (ble.connected && role) {
+      log(`当前由本机喵喵机执${role === 'red' ? '红' : '黑'}走子，请在设备上操作`);
+      return;
+    }
+    const gx = Math.round((px - geom.margin) / geom.cell);
+    const gy = Math.round((py - geom.margin) / geom.cell);
+    if (gx < 0 || gx >= XQ_W || gy < 0 || gy >= XQ_H) return;
+    const cx = geom.margin + gx * geom.cell, cy = geom.margin + gy * geom.cell;
+    if (Math.hypot(px - cx, py - cy) > geom.cell * 0.55) return;
+    const b = view.b;
+    const mySide = role === 'red' ? 1 : 2;
+    const v = b[gy * XQ_W + gx];
+    if (!xqSel) {
+      if (v && xqSide(v) === mySide) { xqSel = { x: gx, y: gy }; render(); }
+      return;
+    }
+    if (xqSel.x === gx && xqSel.y === gy) { xqSel = null; render(); return; }
+    if (v && xqSide(v) === mySide) { xqSel = { x: gx, y: gy }; render(); return; }
+    if (!xqLegal(b, mySide, xqSel.x, xqSel.y, gx, gy)) {
+      log('这一步不合法（或走后己方将帅被将军）');
+      return;
+    }
+    const from = xqSel.y * XQ_W + xqSel.x;
+    const to = gy * XQ_W + gx;
+    xqSel = null;
+    await sendMove(from, to);
+  } else {
+    const gx = Math.round((px - geom.margin) / geom.cell);
+    const gy = Math.round((py - geom.margin) / geom.cell);
+    if (gx < 0 || gx >= GM_N || gy < 0 || gy >= GM_N) return;
+    const cx = geom.margin + gx * geom.cell, cy = geom.margin + gy * geom.cell;
+    if (Math.hypot(px - cx, py - cy) > geom.cell * 0.5) return;
+    const idx = gy * GM_N + gx;
+    if (view.b[idx]) return;
+    await sendMove(idx, idx);
+  }
+});
+
+/* ================= Web Bluetooth 桥接（设备执红） ================= */
+async function connectDevice() {
+  if (!navigator.bluetooth) {
+    log('当前浏览器不支持 Web Bluetooth，请使用桌面/安卓 Chrome 或 Edge', 'err');
+    return;
+  }
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'MPP_E2S' }, { namePrefix: 'Paperang_E2' }],
+      optionalServices: [MAIN_SVC],
+    });
+    device.addEventListener('gattserverdisconnected', () => {
+      ble.connected = false; ble.chr = null;
+      $('blePill').textContent = '设备已断开';
+      $('blePill').className = 'pill err';
+      $('btnBleDisconnect').disabled = true;
+      $('btnBleConnect').disabled = false;
+      updateStatus();
+      log('喵喵机已断开');
+    });
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(MAIN_SVC);
+    const chr = await svc.getCharacteristic(MAIN_CHR);
+    await chr.startNotifications();
+    chr.addEventListener('characteristicvaluechanged', onDeviceNotify);
+    ble.device = device; ble.chr = chr; ble.connected = true;
+    $('blePill').textContent = '已连接设备';
+    $('blePill').className = 'pill ok';
+    $('btnBleDisconnect').disabled = false;
+    $('btnBleConnect').disabled = true;
+    forwarded = moves.length;
+    if (roomCode && role && game === 'xiangqi') {
+      log(`已连接喵喵机：本机执${role === 'red' ? '红' : '黑'}方，正在同步棋盘…`);
+      await setDeviceSide(role);
+    } else {
+      log('已连接喵喵机：请创建/加入象棋房间，将自动设置设备执红/执黑');
+    }
+    updateStatus();
+  } catch (e) {
+    log('连接设备失败：' + (e.message || e), 'err');
+  }
+}
+
+function onDeviceNotify(e) {
+  const dv = e.target.value;
+  const a = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength).slice();
+  if (!a.length) return;
+  if (a[0] === 0x79 && a.length >= 2) {
+    if (a[1] !== 0) log('设置设备执子方失败：请先在设备进入 工具箱 → 中国象棋 → 联机对战');
+    return;
+  }
+  if (a[0] === 0x7a && a.length >= 2) {
+    if (a[1] !== 0) log('设备未接受对方走子（请确认两台设备都已进入联机对战并重新开始）', 'warn');
+    return;
+  }
+  if (a[0] === 0x7b && a.length >= 3) {
+    const from = a[1], to = a[2];
+    log(`设备走子：${from} → ${to}`);
+    if (roomCode && role && game === 'xiangqi') {
+      if (role !== turnRole()) {
+        log(`现在不是${role === 'red' ? '红' : '黑'}方回合，已忽略设备走子`);
+        return;
+      }
+      sendMove(from, to);
+    } else {
+      log('请先创建/加入象棋房间再使用设备桥接');
+    }
+  }
+}
+
+function disconnectDevice() {
+  try {
+    if (ble.device && ble.device.gatt && ble.device.gatt.connected) ble.device.gatt.disconnect();
+  } catch (e) {}
+  ble.connected = false; ble.chr = null;
+  $('blePill').textContent = '未连接设备';
+  $('blePill').className = 'pill';
+  $('btnBleDisconnect').disabled = true;
+  $('btnBleConnect').disabled = false;
+  updateStatus();
+}
+
+/* ================= UI 绑定 ================= */
+function syncTabs() {
+  $('tabXq').classList.toggle('active', game === 'xiangqi');
+  $('tabGm').classList.toggle('active', game === 'gomoku');
+  $('bleCard').classList.toggle('hidden', game !== 'xiangqi');
+}
+
+$('tabXq').addEventListener('click', () => { if (roomCode) return; game = 'xiangqi'; syncTabs(); render(); });
+$('tabGm').addEventListener('click', () => { if (roomCode) return; game = 'gomoku'; syncTabs(); render(); });
+$('btnCreate').addEventListener('click', createRoom);
+$('btnJoin').addEventListener('click', joinRoom);
+$('btnRestart').addEventListener('click', restartGame);
+$('btnLeave').addEventListener('click', leaveRoom);
+$('btnBleConnect').addEventListener('click', connectDevice);
+$('btnBleDisconnect').addEventListener('click', disconnectDevice);
+window.addEventListener('beforeunload', () => { stopPolling(); });
+
+syncTabs();
+render();
+</script>
+</body>
+</html>

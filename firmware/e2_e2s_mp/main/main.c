@@ -18,6 +18,7 @@
 #include "esp_app_desc.h"
 #include "esp_idf_version.h"
 #include "esp_log.h"
+#include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "sdkconfig.h"
 #ifdef CONFIG_PM_ENABLE
@@ -37,7 +38,10 @@
 #include "mp_app.h"
 #include "mp_ble.h"
 #include "mp_clock_hw.h"
+#include "mp_guard.h"
+#include "mp_ltvox.h"
 #include "mp_store.h"
+#include "mp_tts.h"
 
 static const char *TAG = "main";
 
@@ -103,6 +107,15 @@ void app_main(void)
     /* 外设初始化前优先判断深睡唤醒长按防误触，短按误触立刻原样继续深睡。 */
     mp_app_early_wake_check();
 
+    /* 启动自检保险：非深睡唤醒且已连续 2 次未健康进入主循环 -> 自动切回原厂槽并重启。 */
+    mp_guard_boot_check();
+
+    /* 卡死也算一次未健康启动：90 秒还没走到主循环第一轮就强制复位，
+     * 让上面那套“连续 2 次 -> 自动回退原厂固件”对 hang 同样成立。
+     * （原为 40 秒；开机要回灌 2.25 MB 模型时主循环会被 Flash 擦写拖慢，
+     * 40 秒会把“慢启动”误判成坏启动，连续两次就把设备退回原厂槽。） */
+    mp_guard_arm_selftest(90);
+
     /* 仅在未知硬件是否焊装 32.768 kHz 晶振时预使能起振；已知无晶振板卡跨深睡跳过等待。 */
     bool known_no_xtal = mp_app_known_no_xtal32k();
     if (!known_no_xtal) {
@@ -121,6 +134,17 @@ void app_main(void)
      * disable BLE exactly when the user needs the web tool to recover. */
     mp_settings_defaults();
     mp_stats_defaults();
+
+    /* 原厂 bootloader 若开了 OTA 回退校验，新槽首次启动会被标成“待验证”，
+     * 不在本次启动里确认就会在下次复位被回滚回原厂槽。本固件不需要回退保护，
+     * 启动即确认；bootloader 未开该功能时此调用为空操作。 */
+    (void)esp_ota_mark_app_valid_cancel_rollback();
+
+    /* 测速固件：在任何外设初始化之前抢下引擎工作区（约 91 KB 连续堆），
+     * 否则 BT/显示/SD 起来后堆被切碎，最大连续块只剩约 64 KB。 */
+    mp_ltvox_reserve();
+    /* 朗读合成任务栈也在堆还完整时先拿下来（12 KB 连续块） */
+    mp_tts_early_init();
 
     /* 1) 启动 Core 1 并发执行 display_init + power_init，与 Core 0 的 SD 挂载+加载重迭耗时；
      *    任一资源分配失败时自动退回同步串行初始化。 */
@@ -191,5 +215,8 @@ void app_main(void)
              (unsigned)esp_get_free_heap_size());
     ESP_LOGI(TAG, "failures above are non-fatal (PORT_SPEC §0.2)");
 
+    /* 测速与模型回灌改为只在设置页手动触发（不再开机自动跑）：
+     * 开机路径越短越好，避免 2.25 MB 回灌把启动拖慢。 */
     mp_app_start(known_no_xtal);
 }
+

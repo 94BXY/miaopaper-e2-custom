@@ -18,12 +18,15 @@
 # 在 configure 阶段 FATAL_ERROR,给出明确报错而不是链接期符号错误。
 set(_text_assets "")
 set(_text_defs "")
+# WiFi 上传功能使固件体积逼近 ota_0（0x1F0000）上限：4 套字库以 64 字块
+# zlib 压缩形式嵌入（assets/fontpack/hz*.z），运行时按需用 ROM inflate 解压
+# 到 2 KiB 缓存，字库档位（10/12/14/16）全部保留。
 foreach(_pair
-        "hz10_gb2312.bin;TEXT_ASSET_HZ10_EMBEDDED"
-        "hz12_gb2312.bin;TEXT_ASSET_HZ12_EMBEDDED"
-        "hz14_gb2312.bin;TEXT_ASSET_HZ14_EMBEDDED"
-        "hz16_gb2312.bin;TEXT_ASSET_HZ16_EMBEDDED"
-        "gb2312_map.bin;TEXT_ASSET_MAP_EMBEDDED")
+        "gb2312_map.bin;TEXT_ASSET_MAP_EMBEDDED"
+        "fontpack/hz10.z;TEXT_ASSET_HZ_PACK"
+        "fontpack/hz12.z;TEXT_ASSET_HZ_PACK"
+        "fontpack/hz14.z;TEXT_ASSET_HZ_PACK"
+        "fontpack/hz16.z;TEXT_ASSET_HZ_PACK")
     list(GET _pair 0 _a)
     list(GET _pair 1 _def)
     set(_a_path "${CMAKE_CURRENT_LIST_DIR}/assets/${_a}")
@@ -36,6 +39,7 @@ foreach(_pair
     list(APPEND _text_assets "${_a_path}")
     list(APPEND _text_defs "${_def}=1")
 endforeach()
+list(REMOVE_DUPLICATES _text_defs)
 
 idf_component_register(SRC_DIRS "."
                        INCLUDE_DIRS "include"

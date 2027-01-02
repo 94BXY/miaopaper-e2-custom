@@ -89,7 +89,7 @@ typedef struct {
 typedef struct {
     uint8_t lines;      /* 每页最大行数（1..MP_PAGE_MAX_LINES） */
     uint16_t max_w;     /* 单行像素宽上限 */
-    uint8_t font_px;    /* 阅读字号：0 或 16=原装16px，10/12/14=定制小字 */
+    uint8_t font_px;    /* 阅读字号：16=原装16px(可选档)，10/12/14=定制小字 */
 } mp_page_cfg_t;
 
 #define MP_PAGE_CFG_LANDSCAPE ((mp_page_cfg_t){ MP_READ_LINES, MP_MAX_LINE_W, 16 })

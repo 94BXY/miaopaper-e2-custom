@@ -64,10 +64,15 @@ final class ReaderTransfer {
     private static final int OP_SD_FILE_BEGIN = 0x65;
     private static final int OP_SD_FILE_DATA  = 0x66;
     private static final int OP_SD_FILE_END   = 0x67;
+    private static final int OP_FONT_BEGIN = 0x16;
+    private static final int OP_FONT_DATA  = 0x17;
+    private static final int OP_FONT_END   = 0x18;
+    private static final int OP_WIFI_CTRL  = 0x6D;
 
     public static final int DIR_MUSIC       = 0;
     public static final int DIR_VOCAB       = 1;
     public static final int DIR_VOCAB_AUDIO = 2;
+    public static final int DIR_TTS         = 3;
     private static final int OP_SET_TIME = 0xDD;
 
     private static final int ST_OK = 0x00;
@@ -158,14 +163,20 @@ final class ReaderTransfer {
         }
     }
 
-    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）。 */
+    /** 上传 4000 字节锁屏图片到阅读器（逐包确认，零丢包）；slot 0..9 指定壁纸槽。 */
     static void uploadLockImage(Context context, BluetoothDevice device,
                                 byte[] lockData, Listener listener) throws IOException {
+        uploadLockImage(context, device, lockData, listener, 0);
+    }
+
+    static void uploadLockImage(Context context, BluetoothDevice device,
+                                byte[] lockData, Listener listener, int slot) throws IOException {
         if (lockData == null || lockData.length != LOCK_IMAGE_BYTES) {
             throw new IOException("锁屏图大小必须为 4000 B");
         }
+        if (slot < 0 || slot > 9) slot = 0;
         AppLog.i(TAG, "开始传锁屏图 addr=" + AppLog.maskAddress(device.getAddress())
-                + " bytes=" + lockData.length);
+                + " bytes=" + lockData.length + " slot=" + (slot + 1));
         long startMs = SystemClock.elapsedRealtime();
 
         listener.onStage("连接阅读器…", "", null);
@@ -181,6 +192,7 @@ final class ReaderTransfer {
                     0x00,
                     (byte) ((LOCK_IMAGE_BYTES >>> 8) & 0xFF),
                     (byte) (LOCK_IMAGE_BYTES & 0xFF),
+                    (byte) slot,
             };
             s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] bAck = s.awaitNotify(OP_LOCK_BEGIN, 5_000);
@@ -291,7 +303,7 @@ final class ReaderTransfer {
             s.writeMain(new byte[]{(byte) OP_PROBE_STOCK_INFO}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] infoAck = s.awaitNotify(OP_PROBE_STOCK_INFO, 5_000);
             if (infoAck == null || infoAck.length < 26 || (infoAck[1] & 0xFF) != ST_OK) {
-                throw new IOException("原厂槽信息读取失败（请确认已刷入 1.4.0+ 固件）");
+                throw new IOException("原厂槽信息读取失败（请确认设备固件版本满足要求）");
             }
             long addr = ((infoAck[2] & 0xFFL) << 24) | ((infoAck[3] & 0xFFL) << 16)
                     | ((infoAck[4] & 0xFFL) << 8) | (infoAck[5] & 0xFFL);
@@ -413,7 +425,7 @@ final class ReaderTransfer {
             s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
             byte[] ack = s.awaitNotify(OP_SD_FILE_BEGIN, 5_000);
             if (ack == null || ack.length < 2 || (ack[1] & 0xFF) != ST_OK) {
-                throw new IOException("设备拒绝接收文件（请确认已刷入 v1.5.1+ 固件）");
+                throw new IOException("设备拒绝接收文件（请确认设备固件版本满足要求）");
             }
 
             int total = data.length;
@@ -693,6 +705,20 @@ final class ReaderTransfer {
             throw e;
         } catch (IOException first) {
             if (Thread.currentThread().isInterrupted()) throw first;
+            /* 状态 19（对端主动断开）常见于设备刚释放旧连接：先原地直连重试一次。 */
+            if (first.getMessage() != null && first.getMessage().contains("状态 19")) {
+                AppLog.w(TAG, "状态 19 断开，直连重试一次");
+                sleepInterruptedly(500L);
+                awaitCooldown();
+                try {
+                    return openSingle(context, device, false, CONNECT_TIMEOUT_MS);
+                } catch (InterruptedIOException e) {
+                    throw e;
+                } catch (IOException second) {
+                    AppLog.w(TAG, "状态 19 重试仍失败: " + second.getMessage());
+                    first = second;
+                }
+            }
             AppLog.w(TAG, "直连失败，改用 autoConnect 重试: " + first.getMessage());
             sleepInterruptedly(300L);
             awaitCooldown();
@@ -1041,5 +1067,181 @@ final class ReaderTransfer {
                 }
             }
         };
+    }
+
+    /* ---------------- 字库 / 对时 / 按需 WiFi 控制（0x6D） ---------------- */
+
+    static final class WifiAp {
+        final String ssid;
+        final String password;
+        final String host;
+        final int port;
+
+        WifiAp(String ssid, String password, String host, int port) {
+            this.ssid = ssid;
+            this.password = password;
+            this.host = host;
+            this.port = port;
+        }
+    }
+
+    static void syncTime(Context context, BluetoothDevice device, Listener listener) throws IOException {
+        listener.onStage("连接阅读器…", "", null);
+        Session s = openSession(context, device);
+        try {
+            checkUnlockedBestEffort(s);
+            syncTimeBestEffort(s);
+        } finally {
+            s.close();
+        }
+    }
+
+    static void uploadFont(Context context, BluetoothDevice device, byte[] fontData,
+                           Listener listener) throws IOException {
+        if (fontData == null || fontData.length != 261696) {
+            throw new IOException("字库大小必须为 261696 B");
+        }
+        listener.onStage("连接阅读器…", "", null);
+        Session s = openSession(context, device);
+        try {
+            checkUnlockedBestEffort(s);
+            syncTimeBestEffort(s);
+            int total = fontData.length;
+            s.clearNotifications();
+            byte[] begin = new byte[]{
+                    (byte) OP_FONT_BEGIN,
+                    (byte) ((total >>> 16) & 0xFF),
+                    (byte) ((total >>> 8) & 0xFF),
+                    (byte) (total & 0xFF),
+            };
+            s.writeMain(begin, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            byte[] ack = s.awaitNotify(OP_FONT_BEGIN, 6_000);
+            if (ack == null || ack.length < 2) {
+                throw new IOException("设备无响应");
+            }
+            int st = ack[1] & 0xFF;
+            if (st != ST_OK) {
+                throw new IOException(st == ST_BUSY ? "设备正忙" : "设备拒绝字库上传（0x" + String.format(Locale.US, "%02X", st) + "）");
+            }
+            streamChunks(s, fontData, OP_FONT_DATA, "传输字库", listener);
+            s.clearNotifications();
+            s.writeMain(new byte[]{(byte) OP_FONT_END}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            byte[] endAck = s.awaitNotify(OP_FONT_END, 12_000);
+            if (endAck == null || endAck.length < 2) {
+                throw new IOException("等待保存确认超时");
+            }
+            if ((endAck[1] & 0xFF) != ST_OK) {
+                throw new IOException("字库保存失败");
+            }
+        } finally {
+            s.close();
+        }
+    }
+
+    private static void streamChunks(Session s, byte[] data, int opData, String label,
+                                     Listener listener) throws IOException {
+        int total = data.length;
+        int chunkMax = Math.max(16, Math.min(243, s.mtu - 4));
+        int windowBytes = Math.min(8192, Math.max(chunkMax * 8, chunkMax * 32));
+        int sent = 0;
+        int acked = 0;
+        long startMs = SystemClock.elapsedRealtime();
+        long lastUiMs = 0L;
+        while (sent < total) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedIOException("已取消");
+            }
+            while (true) {
+                byte[] ntf = s.pollNotify(opData);
+                if (ntf == null) break;
+                int w = parseU24Watermark(ntf);
+                if (w == 0 && sent > chunkMax) throw new IOException("设备中止了接收，请重试");
+                if (w > acked) acked = w;
+            }
+            if ((sent - acked) >= windowBytes) {
+                byte[] ntf = s.awaitNotify(opData, WINDOW_TIMEOUT_MS);
+                if (ntf == null) throw new IOException("传输超时，设备未确认进度");
+                int w = parseU24Watermark(ntf);
+                if (w == 0 && sent > chunkMax) throw new IOException("设备中止了接收，请重试");
+                if (w > acked) acked = w;
+                continue;
+            }
+            int take = Math.min(chunkMax, total - sent);
+            byte[] pkt = new byte[1 + take];
+            pkt[0] = (byte) opData;
+            System.arraycopy(data, sent, pkt, 1, take);
+            s.writeMain(pkt, BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE);
+            sent += take;
+            long now = SystemClock.elapsedRealtime();
+            if (now - lastUiMs >= 150L || sent == total) {
+                lastUiMs = now;
+                float secs = Math.max(0.1f, (now - startMs) / 1000f);
+                float kbps = (Math.max(acked, sent / 2) / 1024f) / secs;
+                listener.onStage(label,
+                        String.format(Locale.US, "%d / %d KB (%.1f KB/s)",
+                                sent / 1024, (total + 1023) / 1024, kbps),
+                        (float) sent / total);
+            }
+        }
+        long drainEnd = SystemClock.elapsedRealtime() + 1_500;
+        while (acked < total) {
+            long rem = drainEnd - SystemClock.elapsedRealtime();
+            if (rem <= 0) break;
+            byte[] ntf = s.awaitNotify(opData, Math.min(rem, 250L));
+            if (ntf == null) continue;
+            int w = parseU24Watermark(ntf);
+            if (w == 0) throw new IOException("设备中止了接收，请重试");
+            if (w > acked) acked = w;
+        }
+    }
+
+    static WifiAp startWifiAp(Context context, BluetoothDevice device, Listener listener) throws IOException {
+        listener.onStage("连接阅读器…", "", null);
+        Session s = openSession(context, device);
+        try {
+            checkUnlockedBestEffort(s);
+            s.clearNotifications();
+            s.writeMain(new byte[]{(byte) OP_WIFI_CTRL, 0x01}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+            byte[] r = s.awaitNotify(OP_WIFI_CTRL, 12_000);
+            if (r == null || r.length < 10) {
+                throw new IOException("设备未响应 WiFi 开启请求（固件需 1.6.3+）");
+            }
+            int st = r[1] & 0xFF;
+            if (st != ST_OK) {
+                if (st == 0xFB) throw new IOException("设备已锁屏，请先解锁后再用 WiFi 上传");
+                if (st == ST_BUSY) throw new IOException("设备正忙，请稍后再试");
+                throw new IOException("开启设备 WiFi 失败（0x" + String.format(Locale.US, "%02X", st) + "）");
+            }
+            if ((r[2] & 0xFF) != 1) {
+                throw new IOException("设备 WiFi 未启动");
+            }
+            String host = (r[3] & 0xFF) + "." + (r[4] & 0xFF) + "." + (r[5] & 0xFF) + "." + (r[6] & 0xFF);
+            int port = ((r[7] & 0xFF) << 8) | (r[8] & 0xFF);
+            int pos = 9;
+            int sl = r[pos++] & 0xFF;
+            if (pos + sl >= r.length) throw new IOException("设备 WiFi 响应格式错误");
+            String ssid = new String(r, pos, sl, java.nio.charset.StandardCharsets.UTF_8);
+            pos += sl;
+            int pl = r[pos++] & 0xFF;
+            if (pos + pl > r.length) throw new IOException("设备 WiFi 响应格式错误");
+            String pass = new String(r, pos, pl, java.nio.charset.StandardCharsets.UTF_8);
+            return new WifiAp(ssid, pass, host, port);
+        } finally {
+            s.close();
+        }
+    }
+
+    static void stopWifiAp(Context context, BluetoothDevice device) {
+        try {
+            Session s = openSession(context, device);
+            try {
+                s.writeMain(new byte[]{(byte) OP_WIFI_CTRL, 0x02}, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT);
+                Thread.sleep(200);
+            } finally {
+                s.close();
+            }
+        } catch (Exception e) {
+            AppLog.w(TAG, "关闭设备 WiFi 失败（将依赖设备空闲自动关闭）: " + e.getMessage());
+        }
     }
 }

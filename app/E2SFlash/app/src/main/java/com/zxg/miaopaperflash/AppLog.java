@@ -24,7 +24,7 @@ import java.util.Locale;
  * 3) 自动记录未捕获异常堆栈，便于闪退重启或刷机卡死后一键导出分享。
  */
 public final class AppLog {
-    private static final String LOGCAT_PREFIX = "E2S/";
+    private static final String LOGCAT_PREFIX = "Reader/";
     private static final String SHARE_DIR_NAME = "shared_logs";
     private static final String LOG_FILE_NAME = "app.log";
     private static final String PREV_LOG_FILE_NAME = "app.prev.log";

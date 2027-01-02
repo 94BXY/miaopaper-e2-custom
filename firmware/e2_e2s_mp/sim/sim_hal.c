@@ -689,6 +689,10 @@ void mp_clock_hw_ensure_rc_fast_for_sleep(void)
     s_rc_fast_ensure_calls++;
 }
 
+void mp_clock_hw_recalibrate(void)
+{
+}
+
 void sim_hal_clock_counters_reset(void)
 {
     s_time_sync_calls = 0;
